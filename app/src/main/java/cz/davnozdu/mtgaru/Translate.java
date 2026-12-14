@@ -130,8 +130,13 @@ public class Translate {
                 try {
                     run();
                 } catch (Throwable e) {
-                    state.error = String.valueOf(e.getMessage());
-                    add("ошибка: " + e.getMessage());
+                    state.error = e.getClass().getSimpleName() + ": " + e.getMessage();
+                    add("ошибка: " + state.error);
+                    StackTraceElement[] st = e.getStackTrace();
+                    for (int i = 0; i < st.length && i < 8; i++) {
+                        add("    at " + st[i].getClassName() + "." + st[i].getMethodName()
+                                + ":" + st[i].getLineNumber());
+                    }
                 } finally {
                     state.running = false;
                     state.phase = "простой";

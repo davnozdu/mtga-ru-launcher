@@ -107,6 +107,54 @@ public class PackStore {
         return info;
     }
 
+    /** Правка одной пары в активном переводе: en -> ru. */
+    public String putPair(String en, String ru, String kind) throws IOException {
+        if (en == null || en.isEmpty() || ru == null || ru.trim().isEmpty()) {
+            throw new IOException("пустая строка");
+        }
+        String slug = active();
+        if (slug == null) throw new IOException("перевод не выбран");
+        Rules.Verdict v = Rules.check(("text".equals(kind) ? "text:" : "name:") + "0", en, ru.trim());
+        if (!v.ok) return "не сохранено — " + v.reason;
+
+        File dir = new File(root, slug);
+        org.json.JSONObject o = new org.json.JSONObject(activeJson());
+        o.put(en, ru.trim());
+        write(new File(dir, "pack.json"), o.toString().getBytes(StandardCharsets.UTF_8));
+
+        org.json.JSONObject meta = new org.json.JSONObject();
+        try {
+            meta.put("name", readMeta(dir) == null ? slug : readMeta(dir).name);
+            meta.put("pairs", o.length());
+            meta.put("bytes", o.toString().getBytes(StandardCharsets.UTF_8).length);
+            meta.put("time", System.currentTimeMillis());
+        } catch (Exception ignored) {
+        }
+        write(new File(dir, "meta.json"), meta.toString().getBytes(StandardCharsets.UTF_8));
+        return "сохранено";
+    }
+
+    /** Убрать пару из активного перевода (строка вернётся к английской). */
+    public String removePair(String en) throws IOException {
+        String slug = active();
+        if (slug == null) throw new IOException("перевод не выбран");
+        File dir = new File(root, slug);
+        org.json.JSONObject o = new org.json.JSONObject(activeJson());
+        o.remove(en);
+        write(new File(dir, "pack.json"), o.toString().getBytes(StandardCharsets.UTF_8));
+        Info info = readMeta(dir);
+        org.json.JSONObject meta = new org.json.JSONObject();
+        try {
+            meta.put("name", info == null ? slug : info.name);
+            meta.put("pairs", o.length());
+            meta.put("bytes", o.toString().getBytes(StandardCharsets.UTF_8).length);
+            meta.put("time", System.currentTimeMillis());
+        } catch (Exception ignored) {
+        }
+        write(new File(dir, "meta.json"), meta.toString().getBytes(StandardCharsets.UTF_8));
+        return "удалено";
+    }
+
     public void setActive(String slug) {
         if (slug == null) prefs.edit().remove("active").apply();
         else prefs.edit().putString("active", slug).apply();

@@ -39,6 +39,7 @@ public class RuServer {
     private int port = -1;
     private final Llm llm;
     private final Translate translate;
+    private final Cards cards;
 
     private String cachedStatus = null;
     private volatile String exportNotice = null;
@@ -57,6 +58,7 @@ public class RuServer {
         this.export = new Export(this.ctx);
         this.llm = new Llm(this.ctx);
         this.translate = new Translate(this.ctx, this.store);
+        this.cards = new Cards(this.ctx, this.store);
     }
 
     /** Долгие операции — в фоне: страница не должна ждать. */
@@ -313,6 +315,29 @@ public class RuServer {
                     }
                 });
                 redirectTo(s, "/?job=1");
+            } else if ("GET".equals(method) && "/cards".equals(route)) {
+                send(s, 200, "text/html; charset=utf-8",
+                        pageCards(form(query), null).getBytes(StandardCharsets.UTF_8));
+            } else if ("POST".equals(method) && "/pair_save".equals(route)) {
+                Map<String, String> f = form(body);
+                String msg;
+                try {
+                    msg = store.putPair(f.get("en"), f.get("ru"), f.get("kind"));
+                } catch (Exception e) {
+                    msg = "ошибка: " + e.getMessage();
+                }
+                redirectTo(s, "/cards?q=" + urlEncode(f.get("q")) + "&grp=" + urlEncode(f.get("grp"))
+                        + "&msg=" + urlEncode(msg));
+            } else if ("POST".equals(method) && "/pair_del".equals(route)) {
+                Map<String, String> f = form(body);
+                String msg;
+                try {
+                    msg = store.removePair(f.get("en"));
+                } catch (Exception e) {
+                    msg = "ошибка: " + e.getMessage();
+                }
+                redirectTo(s, "/cards?q=" + urlEncode(f.get("q")) + "&grp=" + urlEncode(f.get("grp"))
+                        + "&msg=" + urlEncode(msg));
             } else if ("POST".equals(method) && "/delete".equals(route)) {
                 store.delete(form(body).get("name"));
                 redirect(s);
@@ -490,6 +515,11 @@ public class RuServer {
         b.append("<div class=muted style='margin:8px 0'>zip с <code>Text/*.txt</code> или один <code>.txt</code> в формате «английский=русский»</div>");
         b.append("<button>Загрузить</button></div></form>");
 
+        b.append("<h2>Правка карт</h2><div class=card><div class=muted>Поиск по английскому или русскому названию, ")
+                .append("правка названия и текста правил вручную.</div>")
+                .append("<form action=/cards method=get><input type=text name=q placeholder='например: Bolt или Молния'>")
+                .append("<div class=row style='margin-top:8px'><button>Искать карту</button></div></form></div>");
+
         b.append("<h2>Проверка</h2><div class=card><div class=muted>Прогоняет активный перевод через валидатор: ")
                 .append("плейсхолдеры, теги, символы маны, рамка карты, кириллица.</div>")
                 .append("<form method=post action=/validate><button>Проверить активный перевод</button></form></div>");
@@ -553,6 +583,104 @@ public class RuServer {
         b.append("</script>");
         b.append("</body></html>");
         return b.toString();
+    }
+
+    private static String urlEncode(String s) {
+        try {
+            return java.net.URLEncoder.encode(s == null ? "" : s, "UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Страница поиска и правки карт. */
+    private String pageCards(Map<String, String> q, String notice) {
+        String query = q.get("q") == null ? "" : q.get("q");
+        int grp = 0;
+        try {
+            grp = Integer.parseInt(q.get("grp") == null ? "0" : q.get("grp"));
+        } catch (Exception ignored) {
+        }
+        String msg = notice != null ? notice : q.get("msg");
+
+        StringBuilder b = new StringBuilder();
+        b.append("<!doctype html><html lang=ru><head><meta charset=utf-8>");
+        b.append("<meta name=viewport content='width=device-width,initial-scale=1'><title>Карты</title><style>");
+        b.append("*{box-sizing:border-box}body{background:#101010;color:#e8e8e8;font:15px/1.45 -apple-system,Roboto,sans-serif;margin:0 auto;padding:16px;max-width:820px;overflow-wrap:anywhere}");
+        b.append("h1{font-size:18px;margin:0 0 10px}h2{font-size:15px;margin:20px 0 8px;color:#9fd}");
+        b.append(".card{background:#1b1b1b;border:1px solid #2a2a2a;border-radius:10px;padding:12px;margin:10px 0}");
+        b.append(".muted{color:#888;font-size:13px}.ok{color:#7ec97e}.warn{color:#e0b050}");
+        b.append("button{background:#2f7d4f;color:#fff;border:0;border-radius:8px;padding:9px 14px;font:inherit}");
+        b.append("button.gray{background:#333}button.red{background:#7d2f2f}");
+        b.append("input[type=text],textarea{width:100%;background:#0b0b0b;color:#e8e8e8;border:1px solid #2a2a2a;border-radius:8px;padding:9px;font:inherit}");
+        b.append("textarea{min-height:70px;font-size:13px}.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}");
+        b.append("code{background:#0b0b0b;padding:1px 4px;border-radius:4px;font-size:13px;word-break:break-all}");
+        b.append("</style></head><body>");
+        b.append("<h1>Карты: поиск и правка</h1>");
+        b.append("<div class=card><form method=get action=/cards><input type=text name=q value='").append(esc(query))
+                .append("' placeholder='Bolt или Молния'><div class=row style='margin-top:8px'>")
+                .append("<button>Искать</button><a href='/' style='color:#7ec97e;margin-left:8px'>на главную</a></div></form></div>");
+
+        if (msg != null && !msg.isEmpty()) {
+            b.append("<div class=card ok>").append(esc(msg)).append("</div>");
+        }
+
+        if (grp > 0) {
+            List<Cards.Entry> texts = cards.texts(grp);
+            b.append("<h2>Тексты карты #").append(grp).append("</h2>");
+            if (texts.isEmpty()) {
+                b.append("<div class=card muted>У этой карты нет текстовых правил в базе (только название).</div>");
+            }
+            for (int i = 0; i < texts.size(); i++) {
+                appendEditor(b, texts.get(i), query, grp);
+            }
+        }
+
+        if (query.trim().length() >= 2) {
+            List<Cards.Entry> found = cards.search(query, 25);
+            b.append("<h2>Найдено: ").append(found.size()).append("</h2>");
+            if (found.isEmpty()) {
+                b.append("<div class=card muted>Ничего не найдено. Убедитесь, что модуль скопировал базы игры.</div>");
+            }
+            for (int i = 0; i < found.size(); i++) {
+                Cards.Entry e = found.get(i);
+                appendEditor(b, e, query, grp);
+                if (e.grpId > 0) {
+                    b.append("<div style='margin:-6px 0 14px 4px'><a style='color:#7ec97e;font-size:13px' href='/cards?q=")
+                            .append(urlEncode(query)).append("&grp=").append(e.grpId)
+                            .append("'>показать текст правил этой карты</a></div>");
+                }
+            }
+        } else if (grp == 0) {
+            b.append("<div class=card muted>Введите хотя бы два символа. Искать можно и по-русски, и по-английски.</div>");
+        }
+
+        b.append("</body></html>");
+        return b.toString();
+    }
+
+    private void appendEditor(StringBuilder b, Cards.Entry e, String query, int grp) {
+        boolean has = e.ru != null && !e.ru.trim().isEmpty();
+        b.append("<div class=card>");
+        b.append("<div class=muted>").append("text".equals(e.kind) ? "правила карты" : "название карты");
+        if (e.title != null && !e.title.equals(e.en)) b.append(" · ").append(esc(e.title));
+        b.append(has ? " · <span class=ok>переведено</span>" : " · <span class=warn>не переведено</span>");
+        b.append("</div><div style='font-size:14px;margin:6px 0'>").append(esc(e.en)).append("</div>");
+        b.append("<form method=post action=/pair_save>");
+        b.append("<input type=hidden name=en value='").append(esc(e.en)).append("'>");
+        b.append("<input type=hidden name=kind value='").append(esc(e.kind)).append("'>");
+        b.append("<input type=hidden name=q value='").append(esc(query)).append("'>");
+        b.append("<input type=hidden name=grp value='").append(grp).append("'>");
+        b.append("<textarea name=ru>").append(esc(e.ru == null ? "" : e.ru)).append("</textarea>");
+        b.append("<div class=row style='margin-top:8px'><button>Сохранить</button></form>");
+        if (has) {
+            b.append("<form method=post action=/pair_del style='display:inline'>");
+            b.append("<input type=hidden name=en value='").append(esc(e.en)).append("'>");
+            b.append("<input type=hidden name=q value='").append(esc(query)).append("'>");
+            b.append("<input type=hidden name=grp value='").append(grp).append("'>");
+            b.append("<button class=red>Сбросить на английский</button></form>");
+        }
+        b.append("</div></div>");
     }
 
     private static String dateStr(long ms) {

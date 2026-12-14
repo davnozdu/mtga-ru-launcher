@@ -1,0 +1,162 @@
+package cz.davnozdu.mtgaru;
+
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Поиск карт по базам игры и их текущему переводу — чтобы править перевод вручную.
+ * Карта ищется и по английскому названию, и по русскому (из активного пака).
+ */
+public class Cards {
+
+    public static final class Entry {
+        public int grpId;
+        public String en;      // английский текст (ключ словаря)
+        public String ru;      // текущий перевод или пусто
+        public String kind;    // "name" или "text"
+        public String title;   // английское название карты, к которой относится текст
+    }
+
+    private final Context ctx;
+    private final PackStore store;
+
+    public Cards(Context context, PackStore store) {
+        this.ctx = context.getApplicationContext();
+        this.store = store;
+    }
+
+    private SQLiteDatabase open(String prefix) {
+        File f = new File(new Module(ctx).dbDir(), prefix + ".mtga");
+        if (!f.exists() || f.length() < 1024) return null;
+        return SQLiteDatabase.openDatabase(f.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+    }
+
+    /** Активный перевод в виде en -> ru. */
+    public Map<String, String> current() {
+        Map<String, String> out = new LinkedHashMap<>();
+        try {
+            JSONObject o = new JSONObject(store.activeJson());
+            java.util.Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                out.put(k, o.optString(k, ""));
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /** Поиск: сначала по русскому переводу, потом по английскому названию. */
+    public List<Entry> search(String q, int limit) {
+        List<Entry> out = new ArrayList<>();
+        if (q == null || q.trim().length() < 2) return out;
+        String needle = q.trim().toLowerCase(Locale.US);
+        Map<String, String> pairs = current();
+
+        // 1) по русскому: находим английские строки, у которых перевод содержит запрос
+        List<String> byRussian = new ArrayList<>();
+        for (Map.Entry<String, String> e : pairs.entrySet()) {
+            if (e.getValue().toLowerCase(Locale.US).contains(needle)) byRussian.add(e.getKey());
+            if (byRussian.size() >= limit) break;
+        }
+        for (String en : byRussian) {
+            Entry entry = new Entry();
+            entry.en = en;
+            entry.ru = pairs.get(en);
+            entry.kind = "name";
+            entry.title = en;
+            out.add(entry);
+        }
+
+        SQLiteDatabase db = open("Raw_CardDatabase");
+        if (db == null) return out;
+        try {
+            Cursor c = db.rawQuery(
+                    "select distinct cd.GrpId, l.Loc from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId "
+                            + "where lower(l.Loc) like ? order by length(l.Loc) limit " + limit,
+                    new String[]{"%" + needle + "%"});
+            while (c.moveToNext()) {
+                Entry entry = new Entry();
+                entry.grpId = c.getInt(0);
+                entry.en = c.getString(1);
+                entry.ru = pairs.get(entry.en);
+                entry.kind = "name";
+                entry.title = entry.en;
+                boolean dup = false;
+                for (int i = 0; i < out.size(); i++) {
+                    if (out.get(i).en.equals(entry.en)) dup = true;
+                }
+                if (!dup) out.add(entry);
+            }
+            c.close();
+        } finally {
+            db.close();
+        }
+        return out;
+    }
+
+    /** Тексты правил карты: Abilities -> Localizations_enUS. */
+    public List<Entry> texts(int grpId) {
+        List<Entry> out = new ArrayList<>();
+        SQLiteDatabase db = open("Raw_CardDatabase");
+        if (db == null) return out;
+        Map<String, String> pairs = current();
+        try {
+            String title = null;
+            String ids = null;
+            Cursor c = db.rawQuery(
+                    "select l.Loc, cd.AbilityIds from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId "
+                            + "where cd.GrpId = ?", new String[]{String.valueOf(grpId)});
+            if (c.moveToNext()) {
+                title = c.getString(0);
+                ids = c.getString(1);
+            }
+            c.close();
+            if (ids == null || ids.isEmpty()) return out;
+
+            List<Integer> abilityIds = new ArrayList<>();
+            try {
+                JSONArray arr = new JSONArray(ids);
+                for (int i = 0; i < arr.length() && i < 40; i++) abilityIds.add(arr.optInt(i));
+            } catch (Exception ignored) {
+            }
+            for (int i = 0; i < abilityIds.size(); i++) {
+                Cursor a = db.rawQuery(
+                        "select l.Loc from Abilities ab join Localizations_enUS l on l.LocId = ab.TextId "
+                                + "where ab.Id = ?", new String[]{String.valueOf(abilityIds.get(i))});
+                if (a.moveToNext()) {
+                    String en = a.getString(0);
+                    if (en != null && !en.trim().isEmpty()) {
+                        Entry entry = new Entry();
+                        entry.grpId = grpId;
+                        entry.en = en;
+                        entry.ru = pairs.get(en);
+                        entry.kind = "text";
+                        entry.title = title;
+                        boolean dup = false;
+                        for (int j = 0; j < out.size(); j++) {
+                            if (out.get(j).en.equals(en)) dup = true;
+                        }
+                        if (!dup) out.add(entry);
+                    }
+                }
+                a.close();
+            }
+        } catch (Exception ignored) {
+        } finally {
+            db.close();
+        }
+        return out;
+    }
+}
