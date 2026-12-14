@@ -61,47 +61,67 @@ public class Cards {
     public List<Entry> search(String q, int limit) {
         List<Entry> out = new ArrayList<>();
         if (q == null || q.trim().length() < 2) return out;
-        String needle = q.trim().toLowerCase(Locale.US);
+        String needle = q.trim().toLowerCase(Locale.ROOT);
         Map<String, String> pairs = current();
 
         // 1) по русскому: находим английские строки, у которых перевод содержит запрос
         List<String> byRussian = new ArrayList<>();
         for (Map.Entry<String, String> e : pairs.entrySet()) {
-            if (e.getValue().toLowerCase(Locale.US).contains(needle)) byRussian.add(e.getKey());
+            if (e.getValue().toLowerCase(Locale.ROOT).contains(needle)) byRussian.add(e.getKey());
             if (byRussian.size() >= limit) break;
-        }
-        for (String en : byRussian) {
-            Entry entry = new Entry();
-            entry.en = en;
-            entry.ru = pairs.get(en);
-            entry.kind = "name";
-            entry.title = en;
-            out.add(entry);
         }
 
         SQLiteDatabase db = open("Raw_CardDatabase");
-        if (db == null) return out;
         try {
-            Cursor c = db.rawQuery(
-                    "select distinct cd.GrpId, l.Loc from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId "
-                            + "where lower(l.Loc) like ? order by length(l.Loc) limit " + limit,
-                    new String[]{"%" + needle + "%"});
-            while (c.moveToNext()) {
+            for (String en : byRussian) {
                 Entry entry = new Entry();
-                entry.grpId = c.getInt(0);
-                entry.en = c.getString(1);
-                entry.ru = pairs.get(entry.en);
-                entry.kind = "name";
-                entry.title = entry.en;
-                boolean dup = false;
-                for (int i = 0; i < out.size(); i++) {
-                    if (out.get(i).en.equals(entry.en)) dup = true;
+                entry.en = en;
+                entry.ru = pairs.get(en);
+                entry.kind = "ui";
+                entry.title = en;
+                if (db != null) {
+                    try (Cursor c = db.rawQuery(
+                            "select cd.GrpId from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId "
+                                    + "where l.Loc = ? limit 1", new String[]{en})) {
+                        if (c.moveToNext()) {
+                            entry.grpId = c.getInt(0);
+                            entry.kind = "name";
+                        }
+                    }
+                    if (entry.grpId == 0) {
+                        try (Cursor t = db.rawQuery(
+                                "select 1 from Localizations_enUS where Formatted = 0 and Loc = ? limit 1",
+                                new String[]{en})) {
+                            if (t.moveToNext()) entry.kind = "text";
+                        }
+                    }
                 }
-                if (!dup) out.add(entry);
+                out.add(entry);
             }
-            c.close();
+
+            if (db == null) return out;
+            String like = "%" + needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+            try (Cursor c = db.rawQuery(
+                    "select distinct cd.GrpId, l.Loc from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId "
+                            + "where lower(l.Loc) like ? escape '\\' order by length(l.Loc) limit " + limit,
+                    new String[]{like})) {
+                while (c.moveToNext()) {
+                    Entry entry = new Entry();
+                    entry.grpId = c.getInt(0);
+                    entry.en = c.getString(1);
+                    entry.ru = pairs.get(entry.en);
+                    entry.kind = "name";
+                    entry.title = entry.en;
+                    boolean dup = false;
+                    for (int i = 0; i < out.size(); i++) {
+                        if (out.get(i).en.equals(entry.en)) dup = true;
+                    }
+                    if (!dup) out.add(entry);
+                }
+            }
+        } catch (Exception ignored) {
         } finally {
-            db.close();
+            if (db != null) db.close();
         }
         return out;
     }
@@ -115,14 +135,14 @@ public class Cards {
         try {
             String title = null;
             String ids = null;
-            Cursor c = db.rawQuery(
+            try (Cursor c = db.rawQuery(
                     "select l.Loc, cd.AbilityIds from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId "
-                            + "where cd.GrpId = ?", new String[]{String.valueOf(grpId)});
-            if (c.moveToNext()) {
-                title = c.getString(0);
-                ids = c.getString(1);
+                            + "where cd.GrpId = ?", new String[]{String.valueOf(grpId)})) {
+                if (c.moveToNext()) {
+                    title = c.getString(0);
+                    ids = c.getString(1);
+                }
             }
-            c.close();
             if (ids == null || ids.isEmpty()) return out;
 
             List<Integer> abilityIds = new ArrayList<>();
@@ -132,26 +152,26 @@ public class Cards {
             } catch (Exception ignored) {
             }
             for (int i = 0; i < abilityIds.size(); i++) {
-                Cursor a = db.rawQuery(
+                try (Cursor a = db.rawQuery(
                         "select l.Loc from Abilities ab join Localizations_enUS l on l.LocId = ab.TextId "
-                                + "where ab.Id = ?", new String[]{String.valueOf(abilityIds.get(i))});
-                if (a.moveToNext()) {
-                    String en = a.getString(0);
-                    if (en != null && !en.trim().isEmpty()) {
-                        Entry entry = new Entry();
-                        entry.grpId = grpId;
-                        entry.en = en;
-                        entry.ru = pairs.get(en);
-                        entry.kind = "text";
-                        entry.title = title;
-                        boolean dup = false;
-                        for (int j = 0; j < out.size(); j++) {
-                            if (out.get(j).en.equals(en)) dup = true;
+                                + "where ab.Id = ?", new String[]{String.valueOf(abilityIds.get(i))})) {
+                    if (a.moveToNext()) {
+                        String en = a.getString(0);
+                        if (en != null && !en.trim().isEmpty()) {
+                            Entry entry = new Entry();
+                            entry.grpId = grpId;
+                            entry.en = en;
+                            entry.ru = pairs.get(en);
+                            entry.kind = "text";
+                            entry.title = title;
+                            boolean dup = false;
+                            for (int j = 0; j < out.size(); j++) {
+                                if (out.get(j).en.equals(en)) dup = true;
+                            }
+                            if (!dup) out.add(entry);
                         }
-                        if (!dup) out.add(entry);
                     }
                 }
-                a.close();
             }
         } catch (Exception ignored) {
         } finally {

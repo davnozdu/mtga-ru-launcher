@@ -48,7 +48,8 @@ public class Llm {
           + "   Menace — Угроза, Vigilance — Бдительность, Reach — Досягаемость, Flash — Миг, Scry — Предсказание,\n"
           + "   Ward — Оберег, Hexproof — Защита от целевых заклинаний, Indestructible — Неразрушимость.\n"
           + "4. Имена карт — официальные русские названия; если не знаешь — транслитерация, принятая у нас.\n"
-          + "5. Переводы строк внутри значения запрещены, только одна строка.\n"
+          + "5. CARDNAME — служебный плейсхолдер имени карты, оставлять дословно, не заменять на ~ и не убирать.
+   Переводы строк внутри значения запрещены, только одна строка.\n"
           + "6. Ответ — только JSON-объект {\"<id>\":\"<перевод>\"} с теми же id. Без markdown и комментариев.";
 
     private final SharedPreferences p;
@@ -69,8 +70,21 @@ public class Llm {
         return p.getString("model", "deepseek-chat");
     }
 
+    /** Строка, добавленная в промт позже: по ней узнаём старый сохранённый промт. */
+    private static final String CARDNAME_RULE =
+            "5. CARDNAME — служебный плейсхолдер имени карты, оставлять дословно, не заменять на ~ и не убирать.\n";
+
     public String prompt() {
-        return p.getString("prompt", DEFAULT_PROMPT);
+        String saved = p.getString("prompt", DEFAULT_PROMPT);
+        if (!saved.equals(DEFAULT_PROMPT) && saved.replace(CARDNAME_RULE, "5. ").equals(DEFAULT_PROMPT)) {
+            p.edit().putString("prompt", DEFAULT_PROMPT).apply();   // подтягиваем правку промта
+            return DEFAULT_PROMPT;
+        }
+        return saved;
+    }
+
+    public boolean noReasoning() {
+        return p.getBoolean("no_reasoning", true);
     }
 
     public float temperature() {
@@ -155,6 +169,10 @@ public class Llm {
         try {
             req.put("model", model());
             req.put("temperature", temperature());
+            if (noReasoning()) {
+                // deepseek/mimo с рассуждением тратят весь max_tokens на размышления и возвращают пустоту
+                req.put("reasoning_effort", "none");
+            }
             req.put("max_tokens", maxTokens);
             req.put("stream", false);
             JSONArray msgs = new JSONArray();

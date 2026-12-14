@@ -36,8 +36,9 @@ public final class Rules {
         if (en == null) return 40;
         if (id.startsWith("name:")) return Math.max(16, Math.min(40, en.length() + 4));
         if (id.startsWith("text:")) {
-            int byOriginal = (int) Math.round(en.length() * 1.1) + 4;
-            return Math.min(byOriginal, CARD_LINES * CARD_WIDTH);
+            int byOriginal = (int) Math.round(en.length() * 1.15) + 4;
+            int frame = CARD_LINES * CARD_WIDTH;
+            return en.length() <= frame ? Math.min(byOriginal, frame) : byOriginal;
         }
         return Math.max(8, en.length() + 8);
     }
@@ -153,6 +154,10 @@ public final class Rules {
             v.reason = "не совпало число {…}-плейсхолдеров";
             return v;
         }
+        if (countWord(en, "CARDNAME") != countWord(ru, "CARDNAME")) {
+            v.reason = "потерян плейсхолдер CARDNAME (имя карты)";
+            return v;
+        }
         if (count(en, '<') != count(ru, '<') || count(en, '>') != count(ru, '>')) {
             v.reason = "не совпало число rich-text тегов";
             return v;
@@ -247,24 +252,39 @@ public final class Rules {
         return false;
     }
 
+    private static int countWord(String s, String word) {
+        if (s == null || s.isEmpty()) return 0;
+        int n = 0, i = 0;
+        while ((i = s.indexOf(word, i)) >= 0) {
+            n++;
+            i += word.length();
+        }
+        return n;
+    }
+
     private static int count(String s, char c) {
         int n = 0;
         for (int i = 0; i < s.length(); i++) if (s.charAt(i) == c) n++;
         return n;
     }
 
-    /** Множество символов маны в порядке появления, например {W}{U}{2}. */
+    /** Мультимножество символов маны/стоимостей (отсортировано, чтобы перестановка частей фразы не ломала проверку). */
     private static String manaSymbols(String s) {
-        StringBuilder b = new StringBuilder();
+        List<String> syms = new ArrayList<>();
         for (int i = 0; i < s.length(); i++) {
             if (s.charAt(i) != '{') continue;
             int end = s.indexOf('}', i);
             if (end < 0) break;
             String token = s.substring(i, end + 1);
             String inner = token.substring(1, token.length() - 1).toUpperCase(Locale.US);
-            if (inner.matches("[WUBRGXCP0-9]+(/[WUBRGCP])?")) b.append(token.toUpperCase(Locale.US));
+            if (inner.matches("[WUBRGXCPTQESA0-9]+(/[WUBRGCPTQESA0-9]+){0,2}")) {
+                syms.add(token.toUpperCase(Locale.US));
+            }
             i = end;
         }
+        java.util.Collections.sort(syms);
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < syms.size(); i++) b.append(syms.get(i));
         return b.toString();
     }
 }

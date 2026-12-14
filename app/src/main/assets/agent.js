@@ -58,9 +58,10 @@ function buildNormIndex() {
   NM = Object.create(null);
   let n = 0;
   for (const k in EX) {
+    if (!Object.prototype.hasOwnProperty.call(EX, k)) continue;
     const nk = normKey(k);
     if (!nk || NM[nk] !== undefined) continue;
-    NM[nk] = normKey(EX[k]);
+    NM[nk] = EX[k];
     n++;
   }
   return n;
@@ -87,7 +88,7 @@ function translate(src) {
   if (CYR.test(src)) return null;                       // уже русский
   const known = memo.get(src);
   if (known !== undefined) return known;
-  let out = EX[src];
+  let out = Object.prototype.hasOwnProperty.call(EX, src) ? EX[src] : undefined;
   if (out === undefined) out = NM[normKey(src)];
   if (out === undefined) {
     for (let i = 0; i < REGEX.length; i++) {
@@ -115,9 +116,11 @@ function waitFor(fn, label) {
 
 function readStr(p, maxChars) {
   if (!p || p.isNull()) return null;
-  const len = p.add(16).readS32();
-  if (len <= 0 || len > (maxChars || 4096)) return null;
-  try { return p.add(20).readUtf16String(len); } catch (e) { return null; }
+  try {
+    const len = p.add(16).readS32();
+    if (len <= 0 || len > (maxChars || 4096)) return null;
+    return p.add(20).readUtf16String(len);
+  } catch (e) { return null; }
 }
 
 function start() {
@@ -138,6 +141,10 @@ function start() {
   if (missing.length) { say('нет экспортов: ' + missing.join(', ') + ' — хук невозможен, остаёмся на английском'); return; }
 
   const F = (name, ret, args) => new NativeFunction(lib.findExportByName(name), ret, args);
+  const Fopt = (name, ret, args) => {
+    const addr = lib.findExportByName(name);
+    return addr ? new NativeFunction(addr, ret, args) : null;
+  };
   const A = {
     strNew: F('il2cpp_string_new', 'pointer', ['pointer']),
     rootNew: F('il2cpp_gchandle_new', 'uint32', ['pointer', 'int']),
@@ -149,15 +156,20 @@ function start() {
     method: F('il2cpp_class_get_method_from_name', 'pointer', ['pointer', 'pointer', 'int']),
     field: F('il2cpp_class_get_field_from_name', 'pointer', ['pointer', 'pointer']),
     fieldOff: F('il2cpp_field_get_offset', 'int', ['pointer']),
+    methods: Fopt('il2cpp_class_get_methods', 'pointer', ['pointer', 'pointer']),
+    methodName: Fopt('il2cpp_method_get_name', 'pointer', ['pointer']),
+    paramCount: Fopt('il2cpp_method_get_param_count', 'uint32', ['pointer']),
+    param: Fopt('il2cpp_method_get_param', 'pointer', ['pointer', 'uint32']),
+    typeEnum: Fopt('il2cpp_type_get_type', 'int', ['pointer']),
   };
 
   function findClass(ns, name) {
     const d = A.domain();
     if (d.isNull()) return null;
-    const size = Memory.alloc(4);
+    const size = Memory.alloc(Process.pointerSize);
     const asms = A.assemblies(d, size);
     if (asms.isNull()) return null;
-    const count = size.readU32();
+    const count = Process.pointerSize === 8 ? size.readU64().toNumber() : size.readU32();
     if (count === 0 || count > 4096) return null;
     const nsS = Memory.allocUtf8String(ns);
     const nmS = Memory.allocUtf8String(name);
@@ -219,7 +231,6 @@ function start() {
     if (fa.isNull()) return;
     const key = fa.toString();
     if (fontDone.has(key)) return;
-    fontDone.add(key);
 
     const fk = findClass('TMPro', 'TMP_FontAsset');
     if (!fk) return;
@@ -233,6 +244,7 @@ function start() {
     const items = list.add(0x10).readPointer();   // List<T>._items
     const size = list.add(0x18).readS32();        // List<T>._size
     if (items.isNull() || size <= 0 || size > 64) return;
+    fontDone.add(key);
 
     const base = items.add(0x20);                // Il2CppArray.vector
     let ruIdx = -1;
@@ -252,12 +264,16 @@ function start() {
   }
 
   /* --- хук сеттеров TMP_Text --- */
+  const IL2CPP_TYPE_STRING = 0x0e;
   const installed = [];
-  function hookText(name, argc) {
-    const mi = A.method(textKlass, Memory.allocUtf8String(name), argc);
-    if (mi.isNull()) { say('нет метода ' + name + '/' + argc); return; }
+  const hookedAddrs = new Set();
+
+  function attachMethod(mi, label) {
     const code = mi.readPointer();
-    if (code.isNull()) { say('метод без кода ' + name + '/' + argc); return; }
+    if (code.isNull()) { say('метод без кода ' + label); return; }
+    const addrKey = code.toString();
+    if (hookedAddrs.has(addrKey)) return;
+    hookedAddrs.add(addrKey);
     Interceptor.attach(code, {
       onEnter(args) {
         try {
@@ -277,8 +293,36 @@ function start() {
         }
       },
     });
-    installed.push(name + '/' + argc);
-    say('хук установлен: ' + name + '/' + argc + ' @ ' + code);
+    installed.push(label);
+    say('хук установлен: ' + label + ' @ ' + code);
+  }
+
+  function hookText(name, argc) {
+    if (A.methods && A.methodName && A.paramCount && A.param && A.typeEnum) {
+      const iter = Memory.alloc(Process.pointerSize);
+      iter.writePointer(ptr(0));
+      let found = 0;
+      for (;;) {
+        const mi = A.methods(textKlass, iter);
+        if (mi.isNull()) break;
+        const mn = A.methodName(mi);
+        if (mn.isNull() || mn.readUtf8String() !== name) continue;
+        if (A.paramCount(mi) !== argc) continue;
+        const p0 = A.param(mi, 0);
+        if (p0.isNull() || A.typeEnum(p0) !== IL2CPP_TYPE_STRING) continue;
+        attachMethod(mi, name + '/' + argc);
+        found++;
+      }
+      if (!found) say('нет string-метода ' + name + '/' + argc);
+      return;
+    }
+    if (name !== 'set_text') {
+      say('пропуск ' + name + '/' + argc + ': нет API проверки типов параметров');
+      return;
+    }
+    const mi = A.method(textKlass, Memory.allocUtf8String(name), argc);
+    if (mi.isNull()) { say('нет метода ' + name + '/' + argc); return; }
+    attachMethod(mi, name + '/' + argc);
   }
 
   hookText('set_text', 1);

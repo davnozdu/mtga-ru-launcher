@@ -64,6 +64,13 @@ public class PackStore {
             merge(pairs, parseText(new String(data, StandardCharsets.UTF_8)));
         }
         if (pairs.isEmpty()) throw new IOException("в файле не найдено ни одной пары «английский=русский»");
+        return savePairs(name, pairs);
+    }
+
+    /** Сохраняет словарь напрямую из Map (без потерь строк с '=' в rich-text тегах). */
+    public Info savePairs(String filename, Map<String, String> pairs) throws IOException {
+        String name = (filename == null || filename.length() == 0) ? "pack" : new File(filename).getName();
+        if (pairs == null || pairs.isEmpty()) throw new IOException("пустой словарь");
 
         Rules.Report report = new Rules.Report();
         Map<String, String> checked = validate(pairs, report);
@@ -108,13 +115,14 @@ public class PackStore {
     }
 
     /** Правка одной пары в активном переводе: en -> ru. */
-    public String putPair(String en, String ru, String kind) throws IOException {
+    public synchronized String putPair(String en, String ru, String kind) throws IOException {
         if (en == null || en.isEmpty() || ru == null || ru.trim().isEmpty()) {
             throw new IOException("пустая строка");
         }
         String slug = active();
         if (slug == null) throw new IOException("перевод не выбран");
-        Rules.Verdict v = Rules.check(("text".equals(kind) ? "text:" : "name:") + "0", en, ru.trim());
+        String prefix = "text".equals(kind) ? "text:" : ("ui".equals(kind) ? "ui:" : "name:");
+        Rules.Verdict v = Rules.check(prefix + "0", en, ru.trim());
         if (!v.ok) return "не сохранено — " + v.reason;
 
         File dir = new File(root, slug);
@@ -125,13 +133,15 @@ public class PackStore {
         } catch (org.json.JSONException e) {
             throw new IOException("не записалось: " + e.getMessage());
         }
-        write(new File(dir, "pack.json"), o.toString().getBytes(StandardCharsets.UTF_8));
+        byte[] jsonBytes = o.toString().getBytes(StandardCharsets.UTF_8);
+        write(new File(dir, "pack.json"), jsonBytes);
 
+        Info prevMeta = readMeta(dir);
         org.json.JSONObject meta = new org.json.JSONObject();
         try {
-            meta.put("name", readMeta(dir) == null ? slug : readMeta(dir).name);
+            meta.put("name", prevMeta == null ? slug : prevMeta.name);
             meta.put("pairs", o.length());
-            meta.put("bytes", o.toString().getBytes(StandardCharsets.UTF_8).length);
+            meta.put("bytes", jsonBytes.length);
             meta.put("time", System.currentTimeMillis());
         } catch (Exception ignored) {
         }
@@ -140,7 +150,7 @@ public class PackStore {
     }
 
     /** Убрать пару из активного перевода (строка вернётся к английской). */
-    public String removePair(String en) throws IOException {
+    public synchronized String removePair(String en) throws IOException {
         String slug = active();
         if (slug == null) throw new IOException("перевод не выбран");
         File dir = new File(root, slug);
@@ -151,13 +161,14 @@ public class PackStore {
         } catch (org.json.JSONException e) {
             throw new IOException("не прочитался перевод: " + e.getMessage());
         }
-        write(new File(dir, "pack.json"), o.toString().getBytes(StandardCharsets.UTF_8));
+        byte[] jsonBytes = o.toString().getBytes(StandardCharsets.UTF_8);
+        write(new File(dir, "pack.json"), jsonBytes);
         Info info = readMeta(dir);
         org.json.JSONObject meta = new org.json.JSONObject();
         try {
             meta.put("name", info == null ? slug : info.name);
             meta.put("pairs", o.length());
-            meta.put("bytes", o.toString().getBytes(StandardCharsets.UTF_8).length);
+            meta.put("bytes", jsonBytes.length);
             meta.put("time", System.currentTimeMillis());
         } catch (Exception ignored) {
         }
@@ -165,26 +176,40 @@ public class PackStore {
         return "удалено";
     }
 
+    private static boolean isValidSlug(String slug) {
+        if (slug == null || slug.isEmpty() || slug.equals(".") || slug.equals("..")
+                || slug.indexOf('/') >= 0 || slug.indexOf('\\') >= 0 || slug.contains("..")) {
+            return false;
+        }
+        for (int i = 0; i < slug.length(); i++) {
+            char c = slug.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
     public void setActive(String slug) {
-        if (slug == null) prefs.edit().remove("active").apply();
+        if (slug == null || !isValidSlug(slug)) prefs.edit().remove("active").apply();
         else prefs.edit().putString("active", slug).apply();
     }
 
     public String active() {
         String slug = prefs.getString("active", null);
-        if (slug == null) return null;
+        if (!isValidSlug(slug)) return null;
         return new File(root, slug).isDirectory() ? slug : null;
     }
 
     public void delete(String slug) {
-        if (slug == null) return;
+        if (!isValidSlug(slug)) return;
+        boolean wasActive = slug.equals(active());
         File dir = new File(root, slug);
         File[] files = dir.listFiles();
         if (files != null) {
             for (int i = 0; i < files.length; i++) files[i].delete();
         }
         dir.delete();
-        if (slug.equals(active())) setActive(null);
+        if (wasActive) setActive(null);
     }
 
     public List<Info> list() {
@@ -210,7 +235,7 @@ public class PackStore {
     }
 
     public Info info(String slug) {
-        if (slug == null) return null;
+        if (!isValidSlug(slug)) return null;
         File dir = new File(root, slug);
         return dir.isDirectory() ? readMeta(dir) : null;
     }
@@ -220,13 +245,13 @@ public class PackStore {
         if (slug == null) throw new IOException("перевод не выбран");
         File f = new File(new File(root, slug), "pack.json");
         if (!f.exists()) throw new IOException("файл пака не найден");
-        FileInputStream in = new FileInputStream(f);
-        ByteArrayOutputStream b = new ByteArrayOutputStream();
-        byte[] buf = new byte[65536];
-        int n;
-        while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-        in.close();
-        return new String(b.toByteArray(), StandardCharsets.UTF_8);
+        try (FileInputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+            return new String(b.toByteArray(), StandardCharsets.UTF_8);
+        }
     }
 
     /**
@@ -274,20 +299,32 @@ public class PackStore {
     }
 
     private static void readZip(byte[] data, Map<String, String> pairs) throws IOException {
-        ZipInputStream zin = new ZipInputStream(new java.io.ByteArrayInputStream(data));
-        ZipEntry entry;
-        byte[] buf = new byte[65536];
-        while ((entry = zin.getNextEntry()) != null) {
-            if (entry.isDirectory()) continue;
-            String n = entry.getName().toLowerCase(Locale.US);
-            if (!n.endsWith(".txt")) continue;
-            ByteArrayOutputStream b = new ByteArrayOutputStream();
-            int r;
-            while ((r = zin.read(buf)) > 0) b.write(buf, 0, r);
-            merge(pairs, parseText(new String(b.toByteArray(), StandardCharsets.UTF_8)));
-            zin.closeEntry();
+        try (ZipInputStream zin = new ZipInputStream(new java.io.ByteArrayInputStream(data))) {
+            ZipEntry entry;
+            byte[] buf = new byte[65536];
+            while ((entry = zin.getNextEntry()) != null) {
+                if (entry.isDirectory()) continue;
+                String n = entry.getName().toLowerCase(Locale.US);
+                if (!n.endsWith(".txt")) continue;
+                ByteArrayOutputStream b = new ByteArrayOutputStream();
+                int r;
+                while ((r = zin.read(buf)) > 0) b.write(buf, 0, r);
+                merge(pairs, parseText(new String(b.toByteArray(), StandardCharsets.UTF_8)));
+                zin.closeEntry();
+            }
         }
-        zin.close();
+    }
+
+    /** Ищет первый '=' вне rich-text тегов <...>. */
+    private static int findSeparator(String line) {
+        int depth = 0;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '<') depth++;
+            else if (c == '>' && depth > 0) depth--;
+            else if (c == '=' && depth == 0) return i;
+        }
+        return line.indexOf('=');
     }
 
     private static Map<String, String> parseText(String text) {
@@ -300,7 +337,7 @@ public class PackStore {
             if (line.length() == 0) continue;
             String t = line.trim();
             if (t.startsWith("//") || t.startsWith("#")) continue;
-            int eq = line.indexOf('=');
+            int eq = findSeparator(line);
             if (eq <= 0) continue;
             String k = line.substring(0, eq);
             String v = line.substring(eq + 1);
@@ -322,13 +359,11 @@ public class PackStore {
     private Info readMeta(File dir) {
         File f = new File(dir, "meta.json");
         if (!f.exists()) return null;
-        try {
-            FileInputStream in = new FileInputStream(f);
+        try (FileInputStream in = new FileInputStream(f)) {
             ByteArrayOutputStream b = new ByteArrayOutputStream();
             byte[] buf = new byte[4096];
             int n;
             while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-            in.close();
             JSONObject o = new JSONObject(new String(b.toByteArray(), StandardCharsets.UTF_8));
             Info info = new Info();
             info.slug = dir.getName();
@@ -368,9 +403,17 @@ public class PackStore {
     }
 
     private static void write(File f, byte[] data) throws IOException {
-        FileOutputStream out = new FileOutputStream(f);
-        out.write(data);
-        out.flush();
-        out.close();
+        File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(data);
+            out.flush();
+        }
+        if (!tmp.renameTo(f)) {
+            try (FileOutputStream out = new FileOutputStream(f)) {
+                out.write(data);
+                out.flush();
+            }
+            tmp.delete();
+        }
     }
 }

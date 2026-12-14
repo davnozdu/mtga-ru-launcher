@@ -34,12 +34,13 @@ public class Module {
         return d == null ? ctx.getFilesDir() : d;
     }
 
-    /** Состояние, которое пишет модуль: "ready <pid>" / "dbs <ts>" / пусто. */
+    /** Состояние, которое пишет модуль: "watching <pid>" / "ready <pid>" / "dbs <ts>" / пусто. */
     public String status() {
         File f = new File(ext(), "module-status");
         if (!f.exists()) return "не установлен";
         try {
             String s = read(f).trim();
+            if (s.startsWith("watching")) return "работает (ожидает игру)";
             if (s.startsWith("ready")) return "работает (" + s + ")";
             if (s.startsWith("dbs")) return "базы собраны";
             return s.isEmpty() ? "не установлен" : s;
@@ -78,23 +79,34 @@ public class Module {
                 + "MODDIR=${0%/*}\n"
                 + "D=/data/adb/mtga-ru\n"
                 + "mkdir -p $D\n"
-                + "sleep 15\n"
-                + "PKG=$(pm path cz.davnozdu.mtgaru 2>/dev/null | head -1 | sed 's/^package://')\n"
-                + "LIB=$(dirname \"$PKG\")/lib/arm64/libfridainject.so\n"
-                + "[ -f \"$LIB\" ] && cp -f \"$LIB\" $D/frida-inject && chmod 755 $D/frida-inject\n"
+                + "i=0\n"
+                + "while [ $i -lt 60 ]; do\n"
+                + "  [ \"$(getprop sys.boot_completed)\" = \"1\" ] && break\n"
+                + "  sleep 2\n"
+                + "  i=$((i+1))\n"
+                + "done\n"
+                + "PKG=\"\"\n"
+                + "i=0\n"
+                + "while [ $i -lt 30 ]; do\n"
+                + "  PKG=$(pm path cz.davnozdu.mtgaru 2>/dev/null | head -1 | sed 's/^package://')\n"
+                + "  [ -n \"$PKG\" ] && break\n"
+                + "  sleep 2\n"
+                + "  i=$((i+1))\n"
+                + "done\n"
+                + "if [ -n \"$PKG\" ]; then\n"
+                + "  LIB=$(dirname \"$PKG\")/lib/arm64/libfridainject.so\n"
+                + "  [ -f \"$LIB\" ] && cp -f \"$LIB\" $D/frida-inject && chmod 755 $D/frida-inject\n"
+                + "fi\n"
                 + "cp -f \"$MODDIR/watch.sh\" $D/watch.sh && chmod 755 $D/watch.sh\n"
-                + "chmod 755 $MODDIR/watch.sh\n"
-                + "setsid \"$MODDIR/watch.sh\" >/dev/null 2>&1 &\n";
+                + "setsid \"$D/watch.sh\" >/dev/null 2>&1 &\n";
     }
 
     /** Просит модуль скопировать базы игры (root нужен только модулю). */
     public String requestDbs() {
         File f = new File(ext(), "db-request");
-        try {
-            FileOutputStream o = new FileOutputStream(f);
+        try (FileOutputStream o = new FileOutputStream(f)) {
             o.write(String.valueOf(System.currentTimeMillis()).getBytes(StandardCharsets.UTF_8));
             o.flush();
-            o.close();
             return "запрос отправлен модулю";
         } catch (IOException e) {
             return "не удалось создать запрос: " + e.getMessage();
@@ -114,22 +126,22 @@ public class Module {
     }
 
     private String asset(String name) throws IOException {
-        InputStream in = ctx.getAssets().open(name);
-        ByteArrayOutputStream b = new ByteArrayOutputStream();
-        byte[] buf = new byte[65536];
-        int n;
-        while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-        in.close();
-        return new String(b.toByteArray(), StandardCharsets.UTF_8);
+        try (InputStream in = ctx.getAssets().open(name)) {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+            return new String(b.toByteArray(), StandardCharsets.UTF_8);
+        }
     }
 
     private static String read(File f) throws IOException {
-        FileInputStream in = new FileInputStream(f);
-        ByteArrayOutputStream b = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int n;
-        while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-        in.close();
-        return new String(b.toByteArray(), StandardCharsets.UTF_8);
+        try (FileInputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+            return new String(b.toByteArray(), StandardCharsets.UTF_8);
+        }
     }
 }

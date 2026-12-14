@@ -41,7 +41,6 @@ import java.util.zip.ZipOutputStream;
 public class Export {
 
     public static final String ZIP_NAME = "mtga-ru-export.zip";
-    private static final String RAW = "/sdcard/Android/data/com.wizards.mtga/files/Downloads/Raw";
 
     private static final Pattern TAG = Pattern.compile("<[^>]{1,40}>");
 
@@ -87,24 +86,23 @@ public class Export {
         File cards = copyRawQuiet("Raw_CardDatabase");
         try {
             if (ui != null) {
-                SQLiteDatabase db = SQLiteDatabase.openDatabase(ui.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
-                Cursor c = db.rawQuery("select enUS from Loc where enUS is not null and enUS <> ''", null);
-                while (c.moveToNext()) out.put(c.getString(0), "ui");
-                c.close();
-                db.close();
+                try (SQLiteDatabase db = SQLiteDatabase.openDatabase(ui.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+                     Cursor c = db.rawQuery("select enUS from Loc where enUS is not null and enUS <> ''", null)) {
+                    while (c.moveToNext()) out.put(c.getString(0), "ui");
+                }
             }
             if (cards != null) {
-                SQLiteDatabase db = SQLiteDatabase.openDatabase(cards.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
-                Cursor c = db.rawQuery(
-                        "select distinct l.Loc from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId "
-                                + "where l.Loc is not null and l.Loc <> ''", null);
-                while (c.moveToNext()) out.put(c.getString(0), "name");
-                c.close();
-                Cursor t = db.rawQuery(
-                        "select Loc from Localizations_enUS where Formatted = 0 and Loc is not null and Loc <> ''", null);
-                while (t.moveToNext()) out.put(t.getString(0), "text");
-                t.close();
-                db.close();
+                try (SQLiteDatabase db = SQLiteDatabase.openDatabase(cards.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
+                    try (Cursor c = db.rawQuery(
+                            "select distinct l.Loc from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId "
+                                    + "where l.Loc is not null and l.Loc <> ''", null)) {
+                        while (c.moveToNext()) out.put(c.getString(0), "name");
+                    }
+                    try (Cursor t = db.rawQuery(
+                            "select Loc from Localizations_enUS where Formatted = 0 and Loc is not null and Loc <> ''", null)) {
+                        while (t.moveToNext()) out.put(t.getString(0), "text");
+                    }
+                }
             }
         } catch (Exception ignored) {
         }
@@ -137,46 +135,43 @@ public class Export {
         Map<String, String> strings = new LinkedHashMap<>();
 
         if (ui != null) {
-            SQLiteDatabase db = SQLiteDatabase.openDatabase(ui.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
-            Cursor c = db.rawQuery("select Key, enUS from Loc where enUS is not null and enUS <> ''", null);
-            while (c.moveToNext()) {
-                st.uiTotal++;
-                String key = c.getString(0);
-                String en = c.getString(1);
-                if (known.contains(norm(en))) continue;
-                st.uiMissing++;
-                strings.put("ui:" + key, en);
+            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(ui.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+                 Cursor c = db.rawQuery("select Key, enUS from Loc where enUS is not null and enUS <> ''", null)) {
+                while (c.moveToNext()) {
+                    st.uiTotal++;
+                    String key = c.getString(0);
+                    String en = c.getString(1);
+                    if (known.contains(norm(en))) continue;
+                    st.uiMissing++;
+                    strings.put("ui:" + key, en);
+                }
             }
-            c.close();
-            db.close();
         }
 
         if (cards != null) {
-            SQLiteDatabase db = SQLiteDatabase.openDatabase(cards.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
-
-            Cursor c = db.rawQuery(
-                    "select distinct cd.GrpId, l.Loc from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId "
-                            + "where l.Loc is not null and l.Loc <> ''", null);
-            while (c.moveToNext()) {
-                st.nameTotal++;
-                String en = c.getString(1);
-                if (known.contains(norm(en))) continue;
-                st.nameMissing++;
-                strings.put("name:" + c.getInt(0), en);
+            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(cards.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY)) {
+                try (Cursor c = db.rawQuery(
+                        "select distinct cd.GrpId, l.Loc from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId "
+                                + "where l.Loc is not null and l.Loc <> ''", null)) {
+                    while (c.moveToNext()) {
+                        st.nameTotal++;
+                        String en = c.getString(1);
+                        if (known.contains(norm(en))) continue;
+                        st.nameMissing++;
+                        strings.put("name:" + c.getInt(0), en);
+                    }
+                }
+                try (Cursor t = db.rawQuery(
+                        "select LocId, Loc from Localizations_enUS where Formatted = 0 and Loc is not null and Loc <> ''", null)) {
+                    while (t.moveToNext()) {
+                        st.textTotal++;
+                        String en = t.getString(1);
+                        if (known.contains(norm(en))) continue;
+                        st.textMissing++;
+                        strings.put("text:" + t.getInt(0), en);
+                    }
+                }
             }
-            c.close();
-
-            Cursor t = db.rawQuery(
-                    "select LocId, Loc from Localizations_enUS where Formatted = 0 and Loc is not null and Loc <> ''", null);
-            while (t.moveToNext()) {
-                st.textTotal++;
-                String en = t.getString(1);
-                if (known.contains(norm(en))) continue;
-                st.textMissing++;
-                strings.put("text:" + t.getInt(0), en);
-            }
-            t.close();
-            db.close();
         }
 
         last = st;
@@ -317,13 +312,11 @@ public class Export {
 
     /** Инструкция для LLM лежит отдельным .md в assets, чтобы её можно было править как текст. */
     private String instructionsAsset() {
-        try {
-            InputStream in = ctx.getAssets().open("INSTRUCTIONS.md");
+        try (InputStream in = ctx.getAssets().open("INSTRUCTIONS.md")) {
             ByteArrayOutputStream b = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-            in.close();
             return new String(b.toByteArray(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             return "# Задание\n\nНе удалось прочитать INSTRUCTIONS.md из приложения: " + e.getMessage() + "\n";
