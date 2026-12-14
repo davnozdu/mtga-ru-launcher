@@ -260,7 +260,14 @@ public class Translate {
                     answer = llm.chat(llm.prompt(), user, 4096);
                 } catch (IOException e) {
                     last = e;
-                    add(label + ": попытка " + (attempt + 1) + " не удалась — " + e.getMessage());
+                    String msg = String.valueOf(e.getMessage());
+                    add(label + ": попытка " + (attempt + 1) + " не удалась — " + msg);
+                    if (msg.contains("401") || msg.contains("403") || msg.contains("Unauthorized")) {
+                        state.error = "ключ не принят провайдером — проверьте ключ и модель";
+                        add("остановка: " + state.error);
+                        cancel = true;
+                        break;
+                    }
                     sleep(2000L * (attempt + 1));
                 }
             }
@@ -272,6 +279,12 @@ public class Translate {
             }
 
             Map<String, String> got = parse(answer);
+            if (got.isEmpty()) {
+                state.failed += batch.size();
+                add(label + ": ответ не разобрался как JSON, батч пропущен (" + batch.size()
+                        + " строк): " + cut(answer));
+                continue;
+            }
             List<String> repair = new ArrayList<>();
             Map<String, String> pending = new LinkedHashMap<>();
             for (String id : batch) {
@@ -318,8 +331,8 @@ public class Translate {
 
     private static String userMessage(List<String> batch, Map<String, String> missing) {
         StringBuilder b = new StringBuilder(
-                "Переведи строки клиента MTG Arena. В каждой строке есть kind (тип) и max (предел символов).\n"
-              + "Ответ — только JSON-объект вида {\"<id>\":\"<перевод>\"}, ключи сохранить как есть.\n{\n");
+                "Переведи строки клиента MTG Arena. У каждой строки есть kind (тип) и max (предел символов).\n"
+              + "Верни только JSON-объект: ключи — те же id, значения — перевод строкой. Без пояснений.\n");
         for (int i = 0; i < batch.size(); i++) {
             String id = batch.get(i);
             if (i > 0) b.append(",\n");
@@ -353,7 +366,7 @@ public class Translate {
                          Map<String, String> done) {
         StringBuilder b = new StringBuilder(
                 "Эти переводы не помещаются в рамку карты MTG Arena. Сократи каждый до max символов,\n"
-              + "сохранив весь смысл и разметку. Ответ — только JSON {\"<id>\":\"<перевод>\"}.\n{\n");
+              + "сохранив весь смысл и разметку. Верни только JSON-объект с теми же ключами.\n");
         for (int i = 0; i < ids.size(); i++) {
             String id = ids.get(i);
             if (i > 0) b.append(",\n");
