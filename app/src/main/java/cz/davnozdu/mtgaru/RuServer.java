@@ -210,7 +210,7 @@ public class RuServer {
             b.append("<div class=muted style='margin-bottom:6px'>Активный перевод: <b>")
                     .append(esc(act.name)).append("</b> · ").append(act.pairs).append(" пар</div>");
             b.append("<form method=post action=/launch><button class=big>Запустить игру с переводом</button></form>");
-            b.append("<div class=muted style='margin-top:8px'>Лаунчер запустит MTG Arena и подключит агент. Сам по себе он ничего не держит в фоне: закрыли приложение — процесс завершён.</div>");
+            b.append("<div class=muted style='margin-top:8px'>Если MTG Arena уже запущена без перевода, лаунчер её остановит и запустит заново — иначе подключиться к процессу нельзя. В фоне он ничего не держит: закрыли приложение — процесс завершён.</div>");
         }
         b.append("</div>");
 

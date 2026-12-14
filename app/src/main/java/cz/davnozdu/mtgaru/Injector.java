@@ -67,11 +67,9 @@ public class Injector {
             return "Не удалось собрать run.js: " + e.getMessage();
         }
 
-        PackageManager pm = ctx.getPackageManager();
-        Intent i = pm.getLaunchIntentForPackage(RuServer.GAME);
-        if (i == null) return "MTG Arena (com.wizards.mtga) не установлена";
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        ctx.startActivity(i);
+        if (ctx.getPackageManager().getLaunchIntentForPackage(RuServer.GAME) == null) {
+            return "MTG Arena (com.wizards.mtga) не установлена";
+        }
 
         final String js = runJs.getAbsolutePath();
         Thread t = new Thread(new Runnable() {
@@ -83,7 +81,7 @@ public class Injector {
         t.setDaemon(true);
         t.start();
 
-        return "Игра запускается, агент подключится к процессу автоматически";
+        return "Перезапускаю игру с переводом";
     }
 
     public String readLog() {
@@ -116,6 +114,14 @@ public class Injector {
                 "GAME=" + RuServer.GAME + "\n" +
                 "INJ=" + quote(inj) + "\n" +
                 "JS=" + quote(jsPath) + "\n" +
+                "if pidof $GAME >/dev/null 2>&1; then\n" +
+                "  echo 'игра уже запущена без перевода — останавливаю'\n" +
+                "  am force-stop $GAME\n" +
+                "  i=0\n" +
+                "  while pidof $GAME >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done\n" +
+                "fi\n" +
+                "echo 'запускаю MTG Arena'\n" +
+                "monkey -p $GAME -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1\n" +
                 "i=0\n" +
                 "while [ $i -lt 120 ]; do\n" +
                 "  pidof $GAME >/dev/null 2>&1 && break\n" +
@@ -130,7 +136,7 @@ public class Injector {
                 "  sleep 1; i=$((i+1))\n" +
                 "done\n" +
                 "echo 'libil2cpp загружен, подключаюсь'\n" +
-                "$INJ -n $GAME -s \"$JS\" -e\n" +
+                "$INJ -p $PID -s \"$JS\" -e\n" +
                 "echo \"[инжектор завершился: $?]\"\n";
 
         File shFile = new File(ctx.getCacheDir(), "run.sh");
