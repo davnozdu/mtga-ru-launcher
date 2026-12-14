@@ -31,7 +31,8 @@ public class AutoPatch {
 
     /** "ON" / "OFF" (+ текст ошибки, если root недоступен). */
     public String status() {
-        String out = runRoot("pgrep -f " + DIR + "/watch.sh >/dev/null 2>&1 && echo ON || echo OFF");
+        String out = runRoot("if [ -f " + DIR + "/watch.pid ] && kill -0 $(cat " + DIR + "/watch.pid) 2>/dev/null; "
+                + "then echo ON; else echo OFF; fi");
         if (out.contains("ON")) return "ON";
         if (out.contains("OFF")) return "OFF";
         return out.trim().length() == 0 ? "OFF" : out.trim();
@@ -70,7 +71,7 @@ public class AutoPatch {
         try {
             write(watch, asset("watch.sh"));
             write(prop, asset("module.prop"));
-            write(service, "#!/system/bin/sh\nsleep 20\nnohup " + DIR + "/watch.sh >/dev/null 2>&1 &\n");
+            write(service, "#!/system/bin/sh\nsleep 20\nsetsid " + DIR + "/watch.sh >/dev/null 2>&1 &\n");
         } catch (IOException e) {
             return "нет ресурсов модуля в APK";
         }
@@ -87,8 +88,8 @@ public class AutoPatch {
                 "cp '" + service.getAbsolutePath() + "' $M/service.sh\n" +
                 "chmod 755 $D/frida-inject $D/watch.sh $M/service.sh\n" +
                 "chmod 644 $D/run.js $M/module.prop\n" +
-                "pkill -f \"$D/watch.sh\" 2>/dev/null\n" +
-                "nohup \"$D/watch.sh\" >/dev/null 2>&1 &\n" +
+                "if [ -f $D/watch.pid ]; then kill $(cat $D/watch.pid) 2>/dev/null; rm -f $D/watch.pid; fi\n" +
+                "setsid \"$D/watch.sh\" >/dev/null 2>&1 &\n" +
                 "sleep 1\n" +
                 "pgrep -f \"$D/watch.sh\" >/dev/null 2>&1 && echo ON || echo OFF\n";
 
@@ -104,8 +105,8 @@ public class AutoPatch {
     }
 
     public String disable() {
-        String out = runRoot("pkill -f \"" + DIR + "/watch.sh\" 2>/dev/null; rm -rf " + MODDIR
-                + "; echo OFF");
+        String out = runRoot("if [ -f " + DIR + "/watch.pid ]; then kill $(cat " + DIR + "/watch.pid) 2>/dev/null; fi; "
+                + "rm -f " + DIR + "/watch.pid; rm -rf " + MODDIR + "; echo OFF");
         return out.contains("OFF") ? "OFF" : "OFF";
     }
 

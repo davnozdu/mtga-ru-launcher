@@ -24,7 +24,15 @@ patched() {
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
 
-log "watcher start"
+# один экземпляр на устройство
+if [ -f "$DIR/watch.pid" ]; then
+  old=$(cat "$DIR/watch.pid" 2>/dev/null)
+  if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then exit 0; fi
+fi
+echo $$ > "$DIR/watch.pid"
+trap 'rm -f "$DIR/watch.pid"' EXIT INT TERM
+
+log "watcher start (pid $$)"
 
 while true; do
   logcat -b events -s am_proc_start 2>/dev/null | while read -r line; do
