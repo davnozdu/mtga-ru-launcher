@@ -262,105 +262,151 @@ public class Translate {
         add("базы не пришли за 3 минуты — беру те, что есть");
     }
 
+    /**
+     * Перевод пачками в несколько потоков: одна пачка у провайдера идёт десятки секунд,
+     * поэтому четыре параллельных запроса дают вчетверо больше строк в час.
+     */
     private void translate(List<String> ids, Map<String, String> missing, Map<String, String> done,
-                           int batchSize, String label) throws IOException {
+                           int batchSize, String label) {
         if (ids.isEmpty() || cancel) return;
-        state.phase = label + ": 0/" + ids.size();
-        int at = 0;
-        while (at < ids.size() && !cancel) {
-            List<String> batch = new ArrayList<>();
-            int chars = 0;
-            while (at < ids.size() && batch.size() < batchSize && chars < MAX_CHARS) {
-                String id = ids.get(at++);
-                String en = missing.get(id);
-                if (en == null || !hasLetters(en)) {
-                    state.skipped++;
-                    continue;
-                }
-                if (Rules.skip(id, en)) {          // лицензии, права, авторы, ссылки и простыни не переводим
-                    state.skipped++;
-                    continue;
-                }
-                batch.add(id);
-                chars += en.length() + 24;
-            }
-            if (batch.isEmpty()) continue;
 
-            String user = userMessage(batch, missing);
-            add(label + ": отправляю " + batch.size() + " строк, " + user.length() + " симв.");
-            String answer = null;
-            IOException last = null;
-            for (int attempt = 0; attempt < 3 && answer == null && !cancel; attempt++) {
-                try {
-                    answer = llm.chat(llm.prompt(), user, 8192);
-                } catch (IOException e) {
-                    last = e;
-                    String msg = String.valueOf(e.getMessage());
-                    add(label + ": попытка " + (attempt + 1) + " не удалась — " + msg);
-                    if (msg.contains("401") || msg.contains("403") || msg.contains("Unauthorized")) {
-                        state.error = "ключ не принят провайдером — проверьте ключ и модель";
-                        add("остановка: " + state.error);
-                        cancel = true;
-                        break;
-                    }
-                    sleep(2000L * (attempt + 1));
-                }
+        final List<List<String>> batches = new ArrayList<List<String>>();
+        List<String> cur = new ArrayList<String>();
+        int chars = 0;
+        for (int i = 0; i < ids.size(); i++) {
+            String id = ids.get(i);
+            String en = missing.get(id);
+            if (en == null || !hasLetters(en) || Rules.skip(id, en)) {
+                state.skipped++;
+                continue;
             }
-            if (answer == null) {
-                state.failed += batch.size();
+            cur.add(id);
+            chars += en.length() + 24;
+            if (cur.size() >= batchSize || chars >= MAX_CHARS) {
+                batches.add(cur);
+                cur = new ArrayList<String>();
+                chars = 0;
+            }
+        }
+        if (!cur.isEmpty()) batches.add(cur);
+
+        final String tag = label;
+        final Object lock = new Object();
+        final java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger(0);
+        int workers = Math.min(4, Math.max(1, batches.size()));
+        add(tag + ": " + batches.size() + " пачек, потоков " + workers);
+        state.phase = tag + ": 0/" + state.total;
+
+        List<Thread> threads = new ArrayList<Thread>();
+        for (int w = 0; w < workers; w++) {
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    while (!cancel) {
+                        int i = next.getAndIncrement();
+                        if (i >= batches.size()) return;
+                        try {
+                            processBatch(batches.get(i), missing, done, lock, tag);
+                        } catch (Throwable e) {
+                            add(tag + ": сбой пачки — " + e.getMessage());
+                        }
+                    }
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+            threads.add(t);
+        }
+        for (int i = 0; i < threads.size(); i++) {
+            try {
+                threads.get(i).join();
+            } catch (InterruptedException ignored) {
+            }
+        }
+        state.phase = tag + ": " + state.done + "/" + state.total;
+    }
+
+    private void processBatch(List<String> batch, Map<String, String> missing, Map<String, String> done,
+                              Object lock, String label) {
+        String user = userMessage(batch, missing);
+        String answer = null;
+        IOException last = null;
+        for (int attempt = 0; attempt < 3 && answer == null && !cancel; attempt++) {
+            try {
+                answer = llm.chat(llm.prompt(), user, 4096);
+            } catch (IOException e) {
+                last = e;
+                String msg = String.valueOf(e.getMessage());
+                add(label + ": попытка " + (attempt + 1) + " не удалась — " + msg);
+                if (msg.contains("401") || msg.contains("403") || msg.contains("Unauthorized")) {
+                    state.error = "ключ не принят провайдером — проверьте ключ и модель";
+                    add("остановка: " + state.error);
+                    cancel = true;
+                    break;
+                }
+                sleep(2000L * (attempt + 1));
+            }
+        }
+        if (answer == null) {
+            state.failed += batch.size();
+            if (state.error == null || state.error.isEmpty()) {
                 state.error = last == null ? "нет ответа" : last.getMessage();
-                add(label + ": батч пропущен (" + batch.size() + " строк)");
-                continue;
             }
+            add(label + ": пачка пропущена (" + batch.size() + " строк)");
+            return;
+        }
 
-            Map<String, String> got = parse(answer);
-            if (got.isEmpty()) {
-                state.failed += batch.size();
-                add(label + ": ответ не разобрался как JSON, батч пропущен (" + batch.size()
-                        + " строк): " + cut(answer));
+        Map<String, String> got = parse(answer);
+        if (got.isEmpty()) {
+            state.failed += batch.size();
+            add(label + ": ответ не разобрался как JSON, пачка пропущена (" + batch.size()
+                    + " строк): " + cut(answer));
+            return;
+        }
+
+        List<String> repair = new ArrayList<String>();
+        Map<String, String> pending = new LinkedHashMap<String, String>();
+        Map<String, String> accepted = new LinkedHashMap<String, String>();
+        for (int i = 0; i < batch.size(); i++) {
+            String id = batch.get(i);
+            String ru = got.get(id);
+            String en = missing.get(id);
+            if (ru == null || ru.trim().isEmpty()) {
+                state.failed++;
                 continue;
             }
-            List<String> repair = new ArrayList<>();
-            Map<String, String> pending = new LinkedHashMap<>();
-            for (String id : batch) {
-                String ru = got.get(id);
-                String en = missing.get(id);
-                if (ru == null || ru.trim().isEmpty()) {
-                    state.failed++;
-                    continue;
-                }
-                ru = ru.replace('\n', ' ').replace('\r', ' ').trim();
-                Rules.Verdict verdict = Rules.check(id, en, ru);
-                if (!verdict.ok) {
-                    if (verdict.reason.startsWith("текст правил не влезает")) {
-                        repair.add(id);
-                        pending.put(id, ru);
-                    } else {
-                        state.failed++;
-                        add(label + ": отклонено — " + verdict.reason + ": " + cut(en));
-                    }
-                    continue;
-                }
-                if (!fits(id, en, ru)) {
+            ru = ru.replace('\n', ' ').replace('\r', ' ').trim();
+            Rules.Verdict verdict = Rules.check(id, en, ru);
+            if (!verdict.ok) {
+                if (verdict.reason.startsWith("текст правил не влезает")) {
                     repair.add(id);
                     pending.put(id, ru);
-                    continue;
+                } else {
+                    state.failed++;
+                    add(label + ": отклонено — " + verdict.reason + ": " + cut(en));
                 }
-                done.put(id, ru);
-                state.done++;
+                continue;
             }
-            if (!repair.isEmpty() && !cancel) {
-                shorten(repair, pending, missing, done);
+            accepted.put(id, ru);
+        }
+        if (!repair.isEmpty() && !cancel) {
+            accepted.putAll(shorten(repair, pending, missing));
+        }
+        synchronized (lock) {
+            for (Map.Entry<String, String> e : accepted.entrySet()) {
+                if (!done.containsKey(e.getKey())) {
+                    done.put(e.getKey(), e.getValue());
+                    state.done++;
+                }
             }
             for (Map.Entry<String, String> e : pending.entrySet()) {
-                if (!done.containsKey(e.getKey())) {
-                    done.put(e.getKey(), e.getValue());   // не уложился — берём как есть, но помечаем
+                if (!accepted.containsKey(e.getKey()) && !done.containsKey(e.getKey())) {
+                    done.put(e.getKey(), e.getValue());   // не уложился — берём как есть
                     state.done++;
                 }
             }
             save(progressFile(), done);
             state.phase = label + ": " + state.done + "/" + state.total;
-            sleep(250);
         }
     }
 
@@ -398,8 +444,9 @@ public class Translate {
     }
 
     /** Второй проход для строк, не влезших в рамку: просим сократить под budget. */
-    private void shorten(List<String> ids, Map<String, String> pending, Map<String, String> missing,
-                         Map<String, String> done) {
+    private Map<String, String> shorten(List<String> ids, Map<String, String> pending,
+                                        Map<String, String> missing) {
+        Map<String, String> fixed = new LinkedHashMap<String, String>();
         StringBuilder b = new StringBuilder(
                 "Эти переводы не помещаются в рамку карты MTG Arena. Сократи каждый до max символов,\n"
               + "сохранив весь смысл и разметку. Верни только JSON-объект с теми же ключами.\n"
@@ -414,22 +461,22 @@ public class Translate {
         b.append("\n}");
         String answer;
         try {
-            answer = llm.chat(llm.prompt(), b.toString(), 6144);
+            answer = llm.chat(llm.prompt(), b.toString(), 3072);
         } catch (IOException e) {
             add("сокращение не удалось: " + e.getMessage());
-            return;
+            return fixed;
         }
         Map<String, String> got = parse(answer);
-        int fixed = 0;
-        for (String id : ids) {
+        for (int i = 0; i < ids.size(); i++) {
+            String id = ids.get(i);
             String ru = got.get(id);
             if (ru == null || ru.trim().isEmpty()) continue;
             ru = ru.replace('\n', ' ').replace('\r', ' ').trim();
             if (!compatible(missing.get(id), ru)) continue;
-            pending.put(id, ru);
-            if (fits(id, missing.get(id), ru)) fixed++;
+            if (fits(id, missing.get(id), ru)) fixed.put(id, ru);
         }
-        add("сокращено под рамку: " + fixed + " из " + ids.size());
+        add("сокращено под рамку: " + fixed.size() + " из " + ids.size());
+        return fixed;
     }
 
     /** Разбор ответа модели, устойчивый к обрыву: целые пары забираем, хвост отбрасываем. */
