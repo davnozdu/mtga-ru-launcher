@@ -17,6 +17,16 @@ public final class Rules {
     public static final int CARD_WIDTH = 38;
     public static final int CARD_LINES = 3;
     public static final String CARD_WIDTH_NOTE = "3 строки по 38 символов";
+    private static final java.util.regex.Pattern TAG = java.util.regex.Pattern.compile("<[^>]{1,40}>");
+    private static final java.util.regex.Pattern MANA_PLACEHOLDER = java.util.regex.Pattern.compile("\\{[^}]{1,8}\\}");
+
+    /** Видимый на карте текст без rich-text тегов (символы маны считаем за 2 символа). */
+    public static String visible(String s) {
+        if (s == null || s.isEmpty()) return "";
+        String noTags = TAG.matcher(s).replaceAll("");
+        String compactMana = MANA_PLACEHOLDER.matcher(noTags).replaceAll("OO");
+        return compactMana.replaceAll("\\s+", " ").trim();
+    }
 
     public static final class Verdict {
         public boolean ok;
@@ -34,20 +44,22 @@ public final class Rules {
 
     public static int budget(String id, String en) {
         if (en == null) return 40;
-        if (id.startsWith("name:")) return Math.max(16, Math.min(40, en.length() + 4));
+        int visLen = visible(en).length();
+        if (id.startsWith("name:")) return Math.max(16, Math.min(40, visLen + 4));
         if (id.startsWith("text:")) {
-            int byOriginal = (int) Math.round(en.length() * 1.15) + 4;
+            int byOriginal = (int) Math.round(visLen * 1.15) + 4;
             int frame = CARD_LINES * CARD_WIDTH;
-            return en.length() <= frame ? Math.min(byOriginal, frame) : byOriginal;
+            return visLen <= frame ? Math.min(byOriginal, frame) : byOriginal;
         }
-        return Math.max(8, en.length() + 8);
+        return Math.max(8, visLen + 8);
     }
 
-    /** Сколько строк займёт текст при переносе по словам в рамке шириной width. */
+    /** Сколько строк займёт видимый текст при переносе по словам в рамке шириной width. */
     public static int lines(String s, int width) {
-        if (s == null || s.isEmpty()) return 0;
+        String vis = visible(s);
+        if (vis.isEmpty()) return 0;
         int count = 1, cur = 0;
-        String[] words = s.split(" ");
+        String[] words = vis.split(" ");
         for (int i = 0; i < words.length; i++) {
             int w = words[i].length();
             if (cur == 0) {
@@ -70,10 +82,11 @@ public final class Rules {
         return count;
     }
 
-    /** Влезает ли перевод в рамку карты. */
+    /** Влезает ли перевод в рамку карты (считаем по видимому тексту без тегов). */
     public static boolean fitsFrame(String id, String en, String ru) {
         if (!id.startsWith("text:")) return true;
-        if (ru.length() > budget(id, en) + 2) return false;
+        int ruVisLen = visible(ru).length();
+        if (ruVisLen > budget(id, en) + 2) return false;
         int allowed = Math.max(CARD_LINES, lines(en, CARD_WIDTH));
         return lines(ru, CARD_WIDTH) <= allowed + 1;
     }
@@ -145,6 +158,10 @@ public final class Rules {
             v.reason = "перевод совпадает с оригиналом";
             return v;
         }
+        if (hasMojibake(ru)) {
+            v.reason = "битая кодировка в переводе";
+            return v;
+        }
         if (hasLetters(en) && !hasCyrillic(ru)) {
             v.reason = "в переводе нет кириллицы";
             return v;
@@ -172,14 +189,14 @@ public final class Rules {
             return v;
         }
         if (id.startsWith("name:")) {
-            if (ru.length() > budget(id, en) + 4) {
+            if (visible(ru).length() > budget(id, en) + 4) {
                 v.reason = "название карты длиннее " + budget(id, en) + " символов";
                 return v;
             }
         }
         if (!fitsFrame(id, en, ru)) {
             v.reason = "текст правил не влезает в рамку карты (" + CARD_WIDTH_NOTE
-                    + ", у перевода " + lines(ru, CARD_WIDTH) + " строк и " + ru.length() + " символов)";
+                    + ", у перевода " + lines(ru, CARD_WIDTH) + " строк и " + visible(ru).length() + " симв.)";
             return v;
         }
         v.ok = true;
@@ -239,6 +256,19 @@ public final class Rules {
     private static boolean hasLetters(String s) {
         for (int i = 0; i < s.length(); i++) {
             if (Character.isLetter(s.charAt(i))) return true;
+        }
+        return false;
+    }
+
+    /** Признаки двойной перекодировки UTF-8 -> Latin-1 (ÐÑÐ»Ð¸) или битых символов \uFFFD. */
+    private static boolean hasMojibake(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\uFFFD') return true;
+            if ((c == '\u00D0' || c == '\u00D1') && i + 1 < s.length()) {
+                char next = s.charAt(i + 1);
+                if (next >= '\u0080' && next <= '\u00BF') return true;
+            }
         }
         return false;
     }

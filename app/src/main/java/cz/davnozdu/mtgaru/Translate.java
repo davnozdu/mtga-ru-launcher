@@ -224,7 +224,14 @@ public class Translate {
 
         state.total = ui.size() + names.size() + texts.size();
         add("к переводу: интерфейс " + ui.size() + ", имена " + names.size() + ", тексты " + texts.size());
-        if (state.total == 0) {
+        boolean hasUnmerged = false;
+        for (String id : done.keySet()) {
+            if (missing.containsKey(id)) {
+                hasUnmerged = true;
+                break;
+            }
+        }
+        if (state.total == 0 && !hasUnmerged) {
             state.phase = "новых строк нет — перевод уже полный";
             add("новых строк нет");
             return;
@@ -240,6 +247,9 @@ public class Translate {
         }
         state.phase = "собираю пак";
         state.pack = buildPackMerged(done, missing, fromScratch);
+        if (!state.pack.isEmpty()) {
+            progressFile().delete();
+        }
         state.phase = state.pack.isEmpty() ? "перевод не собрался" : "готово: перевод обновлён";
         add("готово, активный пак: " + state.pack);
     }
@@ -428,15 +438,20 @@ public class Translate {
 
     private static String userMessage(List<String> batch, Map<String, String> missing) {
         StringBuilder b = new StringBuilder(
-                "Переведи строки клиента MTG Arena. У каждой строки есть kind (тип) и max (предел символов).\n"
+                "Переведи строки клиента MTG Arena. У каждой строки есть kind (тип), max (предел видимых символов без тегов) и max_lines (для правил карты).\n"
               + "Верни только JSON-объект: ключи — те же id, значения — перевод строкой. Без пояснений.\n"
               + "{\n");
         for (int i = 0; i < batch.size(); i++) {
             String id = batch.get(i);
+            String en = missing.get(id);
             if (i > 0) b.append(",\n");
             b.append('"').append(id).append("\":{\"kind\":\"").append(kindOf(id))
-                    .append("\",\"max\":").append(budget(id, missing.get(id)))
-                    .append(",\"en\":\"").append(esc(missing.get(id))).append("\"}");
+                    .append("\",\"max\":").append(budget(id, en));
+            if (id.startsWith("text:")) {
+                int maxLines = Math.max(Rules.CARD_LINES, Rules.lines(en, Rules.CARD_WIDTH)) + 1;
+                b.append(",\"max_lines\":").append(maxLines);
+            }
+            b.append(",\"en\":\"").append(esc(en)).append("\"}");
         }
         return b.append("\n}").toString();
     }
@@ -469,9 +484,12 @@ public class Translate {
               + "{\n");
         for (int i = 0; i < ids.size(); i++) {
             String id = ids.get(i);
+            String en = missing.get(id);
             if (i > 0) b.append(",\n");
-            b.append('"').append(id).append("\":{\"max\":").append(budget(id, missing.get(id)))
-                    .append(",\"en\":\"").append(esc(missing.get(id)))
+            int maxLines = Math.max(Rules.CARD_LINES, Rules.lines(en, Rules.CARD_WIDTH)) + 1;
+            b.append('"').append(id).append("\":{\"max\":").append(budget(id, en))
+                    .append(",\"max_lines\":").append(maxLines)
+                    .append(",\"en\":\"").append(esc(en))
                     .append("\",\"prev\":\"").append(esc(pending.get(id))).append("\"}");
         }
         b.append("\n}");
@@ -488,8 +506,7 @@ public class Translate {
             String ru = got.get(id);
             if (ru == null || ru.trim().isEmpty()) continue;
             ru = ru.replace('\n', ' ').replace('\r', ' ').trim();
-            if (!compatible(missing.get(id), ru)) continue;
-            if (fits(id, missing.get(id), ru)) fixed.put(id, ru);
+            if (Rules.check(id, missing.get(id), ru).ok) fixed.put(id, ru);
         }
         add("сокращено под рамку: " + fixed.size() + " из " + ids.size());
         return fixed;

@@ -46,7 +46,7 @@ public class Llm {
           + "3. Термины механик — как в официальном русском MTG: Flying — Полёт, Trample — Пробивной удар,\n"
           + "   Haste — Ускорение, First strike — Первый удар, Deathtouch — Смертельное касание, Lifelink — Цепь жизни,\n"
           + "   Menace — Угроза, Vigilance — Бдительность, Reach — Досягаемость, Flash — Миг, Scry — Предсказание,\n"
-          + "   Ward — Оберег, Hexproof — Защита от целевых заклинаний, Indestructible — Неразрушимость.\n"
+          + "   Ward — Оберег, Hexproof — Порчеустойчивость, Indestructible — Неразрушимость.\n"
           + "4. Имена карт — официальные русские названия; если не знаешь — транслитерация, принятая у нас.\n"
           + "5. CARDNAME — служебный плейсхолдер имени карты, оставлять дословно, не заменять на ~ и не убирать.\n"
           + "   Переводы строк внутри значения запрещены, только одна строка.\n"
@@ -59,7 +59,14 @@ public class Llm {
     }
 
     public String base() {
-        return p.getString("base", DEEPSEEK);
+        return trimSlash(p.getString("base", DEEPSEEK));
+    }
+
+    private static String trimSlash(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        while (t.endsWith("/")) t = t.substring(0, t.length() - 1);
+        return t;
     }
 
     public String key() {
@@ -77,7 +84,7 @@ public class Llm {
 
     public String prompt() {
         String saved = p.getString("prompt", DEFAULT_PROMPT);
-        if (!saved.equals(DEFAULT_PROMPT) && saved.replace(CARDNAME_RULE, "5. ").equals(DEFAULT_PROMPT)) {
+        if (!saved.equals(DEFAULT_PROMPT) && DEFAULT_PROMPT.replace(CARDNAME_RULE, "5. ").equals(saved)) {
             p.edit().putString("prompt", DEFAULT_PROMPT).apply();   // подтягиваем правку промта
             return DEFAULT_PROMPT;
         }
@@ -93,8 +100,9 @@ public class Llm {
     }
 
     public void save(String base, String key, String model, String prompt, float temp) {
+        String cleanBase = trimSlash(base);
         p.edit()
-                .putString("base", base == null || base.trim().isEmpty() ? DEEPSEEK : base.trim())
+                .putString("base", cleanBase.isEmpty() ? DEEPSEEK : cleanBase)
                 .putString("key", key == null ? "" : key.trim())
                 .putString("model", model == null || model.trim().isEmpty() ? "deepseek-chat" : model.trim())
                 .putString("prompt", prompt == null || prompt.trim().isEmpty() ? DEFAULT_PROMPT : prompt)
@@ -130,9 +138,14 @@ public class Llm {
     /** Список моделей: GET {base}/models. */
     public List<String> models() throws IOException {
         HttpURLConnection c = open(base() + "/models", "GET");
-        int code = c.getResponseCode();
-        String body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
-        c.disconnect();
+        int code;
+        String body;
+        try {
+            code = c.getResponseCode();
+            body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+        } finally {
+            c.disconnect();
+        }
         if (code >= 400) throw new IOException("HTTP " + code + ": " + shortText(body));
         List<String> out = new ArrayList<>();
         try {
@@ -154,23 +167,27 @@ public class Llm {
     /** Один запрос к чату, возвращает содержимое ответа. */
     public String chat(String system, String user, int maxTokens) throws IOException {
         try {
-            return chatOnce(system, user, maxTokens);
+            return chatOnce(system, user, maxTokens, noReasoning());
         } catch (IOException e) {
             String m = String.valueOf(e.getMessage());
-            if (m.contains("reasoning") && maxTokens < 32768) {
+            if (noReasoning() && m.startsWith("HTTP 400") && m.contains("reasoning")) {
+                // сервер не знает параметр reasoning_effort — пробуем без него
+                return chatOnce(system, user, maxTokens, false);
+            }
+            if (m.contains("ушла в размышления") && maxTokens < 32768) {
                 // модель ушла в размышления — даём больше места и пробуем ещё раз
-                return chatOnce(system, user, Math.min(32768, maxTokens * 2));
+                return chatOnce(system, user, Math.min(32768, maxTokens * 2), noReasoning());
             }
             throw e;
         }
     }
 
-    private String chatOnce(String system, String user, int maxTokens) throws IOException {
+    private String chatOnce(String system, String user, int maxTokens, boolean disableReasoning) throws IOException {
         JSONObject req = new JSONObject();
         try {
             req.put("model", model());
             req.put("temperature", temperature());
-            if (noReasoning()) {
+            if (disableReasoning) {
                 // deepseek/mimo с рассуждением тратят весь max_tokens на размышления и возвращают пустоту
                 req.put("reasoning_effort", "none");
             }
@@ -185,24 +202,29 @@ public class Llm {
         }
 
         HttpURLConnection c = open(base() + "/chat/completions", "POST");
-        c.setDoOutput(true);
-        c.setRequestProperty("Content-Type", "application/json");
-        byte[] payload = req.toString().getBytes(StandardCharsets.UTF_8);
-        // без длины HttpURLConnection шлёт тело чанками, и сервер на большом теле может зависнуть
-        c.setFixedLengthStreamingMode(payload.length);
-        android.util.Log.i("MTGARU", "POST " + base() + " bytes=" + payload.length + " model=" + model());
-        long t0 = System.currentTimeMillis();
-        OutputStream os = c.getOutputStream();
-        os.write(payload);
-        os.flush();
-        os.close();
-        android.util.Log.i("MTGARU", "тело отправлено за " + (System.currentTimeMillis() - t0) + " мс");
+        int code;
+        String body;
+        try {
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            byte[] payload = req.toString().getBytes(StandardCharsets.UTF_8);
+            // без длины HttpURLConnection шлёт тело чанками, и сервер на большом теле может зависнуть
+            c.setFixedLengthStreamingMode(payload.length);
+            android.util.Log.i("MTGARU", "POST " + base() + " bytes=" + payload.length + " model=" + model());
+            long t0 = System.currentTimeMillis();
+            try (OutputStream os = c.getOutputStream()) {
+                os.write(payload);
+                os.flush();
+            }
+            android.util.Log.i("MTGARU", "тело отправлено за " + (System.currentTimeMillis() - t0) + " мс");
 
-        int code = c.getResponseCode();
-        android.util.Log.i("MTGARU", "ответ HTTP " + code + " через " + (System.currentTimeMillis() - t0) + " мс");
-        String body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
-        android.util.Log.i("MTGARU", "прочитано " + body.length() + " симв.");
-        c.disconnect();
+            code = c.getResponseCode();
+            android.util.Log.i("MTGARU", "ответ HTTP " + code + " через " + (System.currentTimeMillis() - t0) + " мс");
+            body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+            android.util.Log.i("MTGARU", "прочитано " + body.length() + " симв.");
+        } finally {
+            c.disconnect();
+        }
         if (code >= 400) throw new IOException("HTTP " + code + ": " + shortText(body));
         try {
             JSONObject o = new JSONObject(body);
@@ -211,9 +233,10 @@ public class Llm {
             JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
             String content = msg == null ? "" : msg.optString("content", "");
             if (content.isEmpty()) {
-                String r = msg == null ? "" : msg.optString("reasoning", "");
+                String r = msg == null ? "" : msg.optString("reasoning_content", msg.optString("reasoning", ""));
                 String fin = choices.getJSONObject(0).optString("finish_reason", "?");
-                throw new IOException("пустой content (finish=" + fin + ", reasoning=" + r.length()
+                String prefix = r.length() > 0 ? "модель ушла в размышления, пустой content" : "пустой content";
+                throw new IOException(prefix + " (finish=" + fin + ", reasoning=" + r.length()
                         + " симв.), хвост ответа: " + shortText(body));
             }
             return content;
@@ -235,12 +258,12 @@ public class Llm {
 
     private static String readAll(InputStream in) throws IOException {
         if (in == null) return "";
-        BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-        StringBuilder b = new StringBuilder();
-        String line;
-        while ((line = r.readLine()) != null) b.append(line).append('\n');
-        r.close();
-        return b.toString();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            StringBuilder b = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null) b.append(line).append('\n');
+            return b.toString();
+        }
     }
 
     private static String shortText(String s) {

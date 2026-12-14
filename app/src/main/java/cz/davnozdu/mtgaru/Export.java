@@ -131,6 +131,7 @@ public class Export {
         }
 
         Set<String> known = everything ? new HashSet<String>() : glossaryKeys(store);
+        Set<String> seen = new HashSet<String>(known);
         Stats st = new Stats();
         Map<String, String> strings = new LinkedHashMap<>();
 
@@ -141,9 +142,11 @@ public class Export {
                     st.uiTotal++;
                     String key = c.getString(0);
                     String en = c.getString(1);
-                    if (known.contains(norm(en))) continue;
+                    String id = "ui:" + key;
+                    if (Rules.skip(id, en)) continue;
+                    if (!seen.add(norm(en))) continue;
                     st.uiMissing++;
-                    strings.put("ui:" + key, en);
+                    strings.put(id, en);
                 }
             }
         }
@@ -156,9 +159,11 @@ public class Export {
                     while (c.moveToNext()) {
                         st.nameTotal++;
                         String en = c.getString(1);
-                        if (known.contains(norm(en))) continue;
+                        String id = "name:" + c.getInt(0);
+                        if (Rules.skip(id, en)) continue;
+                        if (!seen.add(norm(en))) continue;
                         st.nameMissing++;
-                        strings.put("name:" + c.getInt(0), en);
+                        strings.put(id, en);
                     }
                 }
                 try (Cursor t = db.rawQuery(
@@ -166,9 +171,11 @@ public class Export {
                     while (t.moveToNext()) {
                         st.textTotal++;
                         String en = t.getString(1);
-                        if (known.contains(norm(en))) continue;
+                        String id = "text:" + t.getInt(0);
+                        if (Rules.skip(id, en)) continue;
+                        if (!seen.add(norm(en))) continue;
                         st.textMissing++;
-                        strings.put("text:" + t.getInt(0), en);
+                        strings.put(id, en);
                     }
                 }
             }
@@ -186,9 +193,9 @@ public class Export {
         File out = zipFile();
         File parent = out.getParentFile();
         if (parent != null) parent.mkdirs();
+        File tmp = new File(parent, out.getName() + ".tmp");
 
-        ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(out));
-        try {
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(tmp))) {
             zos.putNextEntry(new ZipEntry("INSTRUCTIONS.md"));
             zos.write(instructionsAsset().getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
@@ -216,8 +223,13 @@ public class Export {
             }
             zos.write(meta.toString().getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
-        } finally {
-            zos.close();
+        }
+        if (!tmp.renameTo(out)) {
+            out.delete();
+            if (!tmp.renameTo(out)) {
+                tmp.delete();
+                throw new IOException("не удалось сохранить архив " + out.getName());
+            }
         }
     }
 
@@ -226,11 +238,17 @@ public class Export {
         int i = 0;
         for (Map.Entry<String, String> e : strings.entrySet()) {
             String id = e.getKey();
+            String en = e.getValue();
             String kind = id.substring(0, id.indexOf(':'));
             if (i++ > 0) b.append(",\n");
             b.append('"').append(esc(id)).append("\":{");
             b.append("\"kind\":\"").append(kind).append("\",");
-            b.append("\"en\":\"").append(esc(e.getValue())).append("\"}");
+            b.append("\"max\":").append(Rules.budget(id, en)).append(',');
+            if ("text".equals(kind)) {
+                int maxLines = Math.max(Rules.CARD_LINES, Rules.lines(en, Rules.CARD_WIDTH)) + 1;
+                b.append("\"max_lines\":").append(maxLines).append(',');
+            }
+            b.append("\"en\":\"").append(esc(en)).append("\"}");
         }
         return b.append("\n}\n").toString();
     }

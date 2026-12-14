@@ -44,56 +44,51 @@ public class Injector {
         }
 
         File runJs = new File(module.ext(), "run.js");
-        try {
-            FileOutputStream out = new FileOutputStream(runJs);
+        File tmpJs = new File(module.ext(), "run.js.tmp");
+        try (FileOutputStream out = new FileOutputStream(tmpJs)) {
             out.write(("var __RU_DICT__ = ").getBytes(StandardCharsets.UTF_8));
             out.write(dict.getBytes(StandardCharsets.UTF_8));
             out.write(";\n".getBytes(StandardCharsets.UTF_8));
             out.write(agent.getBytes(StandardCharsets.UTF_8));
             out.flush();
-            out.close();
         } catch (IOException e) {
+            tmpJs.delete();
             return "Не удалось собрать run.js: " + e.getMessage();
+        }
+        if (!tmpJs.renameTo(runJs)) {
+            try (FileOutputStream out = new FileOutputStream(runJs)) {
+                out.write(("var __RU_DICT__ = ").getBytes(StandardCharsets.UTF_8));
+                out.write(dict.getBytes(StandardCharsets.UTF_8));
+                out.write(";\n".getBytes(StandardCharsets.UTF_8));
+                out.write(agent.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            } catch (IOException e) {
+                tmpJs.delete();
+                return "Не удалось записать run.js: " + e.getMessage();
+            }
+            tmpJs.delete();
         }
 
         PackageManager pm = ctx.getPackageManager();
         Intent i = pm.getLaunchIntentForPackage(RuServer.GAME);
         if (i == null) return "MTG Arena (com.wizards.mtga) не установлена";
 
-        if (isGameRunning()) {
-            return "Игра уже запущена. Если перевод не подключился — закройте её полностью "
-                    + "и нажмите кнопку снова (модуль подключает перевод только при старте процесса).";
-        }
-
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         ctx.startActivity(i);
-        return "Игра запускается. Перевод подключит модуль KernelSU сразу после старта процесса.";
+        return "Игра запускается. Перевод подключит модуль KernelSU при старте процесса (если игра уже была открыта без перевода — закройте её полностью и запустите снова).";
     }
 
     public String readLog() {
         return module.log();
     }
 
-    private boolean isGameRunning() {
-        try {
-            Process p = new ProcessBuilder("/system/bin/sh", "-c", "pidof " + RuServer.GAME).start();
-            java.io.BufferedReader r = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
-            String line = r.readLine();
-            p.waitFor();
-            return line != null && line.trim().length() > 0;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
     private String readAsset(String name) throws IOException {
-        InputStream in = ctx.getAssets().open(name);
-        ByteArrayOutputStream b = new ByteArrayOutputStream();
-        byte[] buf = new byte[65536];
-        int n;
-        while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-        in.close();
-        return new String(b.toByteArray(), StandardCharsets.UTF_8);
+        try (InputStream in = ctx.getAssets().open(name)) {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+            return new String(b.toByteArray(), StandardCharsets.UTF_8);
+        }
     }
 }

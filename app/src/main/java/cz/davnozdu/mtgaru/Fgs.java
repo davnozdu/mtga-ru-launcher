@@ -80,7 +80,7 @@ public class Fgs extends Service {
         } else {
             startForeground(ID, b.build());
         }
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     @Override

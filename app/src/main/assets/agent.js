@@ -217,50 +217,103 @@ function start() {
     try { return readStr(nameFn(obj, nameMi), 200); } catch (e) { return null; }
   }
 
-  /* --- шрифт: переставить RU-фолбэк вперёд в fallbackFontAssetTable --- */
+  /* --- шрифт: переставить RU-фолбэк вперёд в fallbackFontAssetTable (и в глобальных настройках TMP) --- */
   let fontFieldOff = null;
+  let fallbackFieldOff = null;
+  let globalFallbackDone = false;
   const fontDone = new Set();
+  const RU_TOKEN = /(^|[_\-\s])RU([_\-\s]|$)/i;
+
+  function reorderFallbackList(list, label, depth) {
+    if (!list || list.isNull()) return false;
+    const items = list.add(0x10).readPointer();   // List<T>._items
+    const size = list.add(0x18).readS32();        // List<T>._size
+    if (items.isNull() || size <= 0 || size > 64) return false;
+
+    const base = items.add(0x20);                 // Il2CppArray.vector
+    let ruIdx = -1;
+    const names = [];
+    const ptrs = [];
+    for (let i = 0; i < size; i++) {
+      const p = base.add(i * Process.pointerSize).readPointer();
+      ptrs.push(p);
+      const nm = objName(p);
+      names.push(nm || '?');
+      if (nm && RU_TOKEN.test(nm) && ruIdx < 0) ruIdx = i;
+    }
+    say('шрифт-фикс (' + label + '): fallback = [' + names.join(', ') + ']');
+    if (ruIdx > 0) {
+      // сдвигаем вправо 0..ruIdx-1, чтобы не нарушать порядок остальных фолбэков
+      const pr = ptrs[ruIdx];
+      for (let j = ruIdx; j > 0; j--) {
+        base.add(j * Process.pointerSize).writePointer(ptrs[j - 1]);
+      }
+      base.writePointer(pr);
+      say('шрифт-фикс (' + label + '): "' + names[ruIdx] + '" передвинут в начало');
+    }
+    if (depth < 2) {
+      for (let i = 0; i < ptrs.length; i++) {
+        fixFontAsset(ptrs[i], depth + 1);
+      }
+    }
+    return true;
+  }
+
+  function fixFontAsset(fa, depth) {
+    if (!fa || fa.isNull()) return;
+    const key = fa.toString();
+    if (fontDone.has(key)) return;
+
+    if (fallbackFieldOff === null) {
+      const fk = findClass('TMPro', 'TMP_FontAsset');
+      if (!fk) return;
+      const lf = A.field(fk, Memory.allocUtf8String('m_FallbackFontAssetTable'));
+      fallbackFieldOff = lf.isNull() ? -1 : A.fieldOff(lf);
+      if (fallbackFieldOff <= 0) {
+        say('шрифт-фикс: нет поля fallback-таблицы, выключаю');
+        CFG.fontFix = false;
+        return;
+      }
+    }
+    if (fallbackFieldOff <= 0) return;
+
+    const list = fa.add(fallbackFieldOff).readPointer();
+    if (list.isNull()) return;
+    const faName = objName(fa) || key;
+    if (reorderFallbackList(list, faName, depth)) {
+      fontDone.add(key);
+    }
+  }
+
+  function fixGlobalFallbacks() {
+    if (globalFallbackDone) return;
+    const sk = findClass('TMPro', 'TMP_Settings');
+    if (!sk) return;
+    const mi = A.method(sk, Memory.allocUtf8String('get_fallbackFontAssets'), 0);
+    if (mi.isNull()) { globalFallbackDone = true; return; }
+    const code = mi.readPointer();
+    if (code.isNull()) return;
+    try {
+      const fn = new NativeFunction(code, 'pointer', ['pointer']);
+      const list = fn(mi);
+      if (!list.isNull() && reorderFallbackList(list, 'TMP_Settings', 0)) {
+        globalFallbackDone = true;
+      }
+    } catch (e) {
+      globalFallbackDone = true;
+    }
+  }
+
   function tryFixFont(self) {
     if (!CFG.fontFix || !self || self.isNull()) return;
+    if (!globalFallbackDone) { try { fixGlobalFallbacks(); } catch (e) { } }
     if (fontFieldOff === null) {
       const fld = A.field(textKlass, Memory.allocUtf8String('m_fontAsset'));
       fontFieldOff = fld.isNull() ? -1 : A.fieldOff(fld);
       if (fontFieldOff <= 0) { say('шрифт-фикс: поле m_fontAsset не найдено, выключаю'); CFG.fontFix = false; return; }
     }
     const fa = self.add(fontFieldOff).readPointer();
-    if (fa.isNull()) return;
-    const key = fa.toString();
-    if (fontDone.has(key)) return;
-
-    const fk = findClass('TMPro', 'TMP_FontAsset');
-    if (!fk) return;
-    const lf = A.field(fk, Memory.allocUtf8String('m_FallbackFontAssetTable'));
-    if (lf.isNull()) { say('шрифт-фикс: нет поля fallback-таблицы, выключаю'); CFG.fontFix = false; return; }
-    const off = A.fieldOff(lf);
-    if (off <= 0) { CFG.fontFix = false; return; }
-    const list = fa.add(off).readPointer();
-    if (list.isNull()) return;
-
-    const items = list.add(0x10).readPointer();   // List<T>._items
-    const size = list.add(0x18).readS32();        // List<T>._size
-    if (items.isNull() || size <= 0 || size > 64) return;
-    fontDone.add(key);
-
-    const base = items.add(0x20);                // Il2CppArray.vector
-    let ruIdx = -1;
-    const names = [];
-    for (let i = 0; i < size; i++) {
-      const nm = objName(base.add(i * Process.pointerSize).readPointer());
-      names.push(nm || '?');
-      if (nm && /RU/i.test(nm) && ruIdx < 0) ruIdx = i;
-    }
-    say('шрифт-фикс: fallback = [' + names.join(', ') + ']');
-    if (ruIdx <= 0) return;
-    const p0 = base.readPointer();
-    const pr = base.add(ruIdx * Process.pointerSize).readPointer();
-    base.writePointer(pr);
-    base.add(ruIdx * Process.pointerSize).writePointer(p0);
-    say('шрифт-фикс: "' + names[ruIdx] + '" передвинут в начало');
+    if (!fa.isNull()) fixFontAsset(fa, 0);
   }
 
   /* --- хук сеттеров TMP_Text --- */

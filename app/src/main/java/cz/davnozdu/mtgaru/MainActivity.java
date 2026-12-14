@@ -2,10 +2,15 @@ package cz.davnozdu.mtgaru;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.view.KeyEvent;
 import android.view.ViewGroup;
+import android.webkit.DownloadListener;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -16,17 +21,30 @@ import android.webkit.WebViewClient;
  */
 public class MainActivity extends Activity {
 
+    private static final int REQ_FILE = 1001;
+    private static final int REQ_NOTIF = 1002;
+
+    private static RuServer sharedServer;
+    private static int sharedPort = -1;
+
     private RuServer server;
     private WebView web;
+    private ValueCallback<Uri[]> fileCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        server = new RuServer(this);
-        int port = server.start();
+        synchronized (MainActivity.class) {
+            if (sharedServer == null || sharedPort < 0) {
+                sharedServer = new RuServer(this);
+                sharedPort = sharedServer.start();
+            }
+            server = sharedServer;
+        }
+        int port = sharedPort;
 
-        Fgs.start(this);
+        askNotifications();
         askBattery();
 
         web = new WebView(this);
@@ -34,8 +52,34 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
-        s.setAllowContentAccess(false);
+        s.setAllowContentAccess(true);
         web.setWebViewClient(new WebViewClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = cb;
+                try {
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("*/*");
+                    startActivityForResult(i, REQ_FILE);
+                    return true;
+                } catch (Exception e) {
+                    fileCallback = null;
+                    return false;
+                }
+            }
+        });
+        web.setDownloadListener(new DownloadListener() {
+            @Override
+            public void onDownloadStart(String url, String ua, String cd, String mime, long len) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                } catch (Exception ignored) {
+                }
+            }
+        });
 
         if (port < 0) {
             web.loadData("<html><body style='background:#111;color:#eee;font:16px sans-serif;padding:24px'>"
@@ -47,6 +91,32 @@ public class MainActivity extends Activity {
 
         setContentView(web, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_FILE) {
+            if (fileCallback != null) {
+                Uri[] res = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                fileCallback.onReceiveValue(res);
+                fileCallback = null;
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    private void askNotifications() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        try {
+            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+            android.content.SharedPreferences p = getSharedPreferences("launcher", MODE_PRIVATE);
+            if (p.getBoolean("asked_notif", false)) return;
+            p.edit().putBoolean("asked_notif", true).apply();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -88,9 +158,22 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (server != null) server.stop();
+        if (fileCallback != null) {
+            fileCallback.onReceiveValue(null);
+            fileCallback = null;
+        }
         Fgs.visible = false;
-        Fgs.stopIfIdle(this, false);
+        boolean busy = server != null && server.isBusy();
+        Fgs.stopIfIdle(this, busy);
+        if (!busy && server != null) {
+            synchronized (MainActivity.class) {
+                if (sharedServer == server) {
+                    server.stop();
+                    sharedServer = null;
+                    sharedPort = -1;
+                }
+            }
+        }
         if (web != null) web.destroy();
         super.onDestroy();
     }

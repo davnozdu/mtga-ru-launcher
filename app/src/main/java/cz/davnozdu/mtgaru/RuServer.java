@@ -49,6 +49,11 @@ public class RuServer {
     private volatile java.util.List<String> modelsCache = null;
     private volatile boolean jobRunning = false;
     private volatile String jobNotice = null;
+    private volatile String launchNotice = null;
+
+    public boolean isBusy() {
+        return translate.state.running || jobRunning;
+    }
 
     public RuServer(Context context) {
         this.ctx = context.getApplicationContext();
@@ -149,6 +154,7 @@ public class RuServer {
 
     private void handle(Socket s) {
         try {
+            s.setSoTimeout(30000);
             InputStream in = s.getInputStream();
             String head = readHead(in);
             if (head == null) return;
@@ -169,6 +175,11 @@ public class RuServer {
                     headers.put(lines[i].substring(0, c).trim().toLowerCase(Locale.US),
                             lines[i].substring(c + 1).trim());
                 }
+            }
+
+            if ("POST".equals(method) && !isLocalOrigin(headers)) {
+                send(s, 403, "text/plain; charset=utf-8", "forbidden origin".getBytes(StandardCharsets.UTF_8));
+                return;
             }
 
             long len = 0;
@@ -206,7 +217,7 @@ public class RuServer {
                 redirectTo(s, "/?job=1");
             } else if ("GET".equals(method) && "/module.zip".equals(route)) {
                 File z = new File(module.ext(), Module.ZIP);
-                if (z.exists()) send(s, 200, "application/zip", readAll(z));
+                if (z.exists()) sendAttachment(s, Module.ZIP, "application/zip", readAll(z));
                 else send(s, 404, "text/plain; charset=utf-8", "нет файла".getBytes(StandardCharsets.UTF_8));
             } else if ("POST".equals(method) && "/export".equals(route)) {
                 runJob("архив для перевода", new Runnable() {
@@ -236,22 +247,12 @@ public class RuServer {
                 send(s, 200, "application/json; charset=utf-8",
                         translate.statusJson().getBytes(StandardCharsets.UTF_8));
             } else if ("POST".equals(method) && "/llm_save".equals(route)) {
-                Map<String, String> f = form(body);
-                float temp = 0.2f;
-                try {
-                    temp = Float.parseFloat(f.get("temp"));
-                } catch (Exception ignored) {
-                }
-                String chosen = f.get("model");
-                if (f.get("model_custom") != null && !f.get("model_custom").trim().isEmpty()) {
-                    chosen = f.get("model_custom").trim();
-                }
-                llm.save(f.get("base"), f.get("key"), chosen, f.get("prompt"), temp);
+                saveLlmFromForm(form(body));
                 llmNotice = "настройки сохранены";
                 redirectTo(s, "/?llm=1");
             } else if ("POST".equals(method) && "/llm_models".equals(route)) {
                 Map<String, String> f = form(body);
-                if (f.get("base") != null) llm.save(f.get("base"), f.get("key"), f.get("model"), f.get("prompt"), llm.temperature());
+                if (f.get("base") != null) saveLlmFromForm(f);
                 modelsCache = null;
                 runJob("список моделей", new Runnable() {
                     @Override
@@ -267,8 +268,7 @@ public class RuServer {
                 });
                 redirectTo(s, "/?llm=1");
             } else if ("POST".equals(method) && "/llm_test".equals(route)) {
-                Map<String, String> f = form(body);
-                llm.save(f.get("base"), f.get("key"), f.get("model"), f.get("prompt"), llm.temperature());
+                saveLlmFromForm(form(body));
                 runJob("проверка связи", new Runnable() {
                     @Override
                     public void run() {
@@ -284,7 +284,7 @@ public class RuServer {
             } else if ("GET".equals(method) && "/export.zip".equals(route)) {
                 File zf = export.zipFile();
                 if (zf.exists()) {
-                    send(s, 200, "application/zip", readAll(zf));
+                    sendAttachment(s, Export.ZIP_NAME, "application/zip", readAll(zf));
                 } else {
                     send(s, 404, "text/plain; charset=utf-8", "нет архива".getBytes(StandardCharsets.UTF_8));
                 }
@@ -351,7 +351,7 @@ public class RuServer {
                 store.delete(form(body).get("name"));
                 redirect(s);
             } else if ("POST".equals(method) && "/launch".equals(route)) {
-                injector.launchWithActive(store);
+                launchNotice = injector.launchWithActive(store);
                 redirectTo(s, "/?launched=1");
             } else {
                 send(s, 404, "text/plain; charset=utf-8", "not found".getBytes(StandardCharsets.UTF_8));
@@ -374,20 +374,29 @@ public class RuServer {
         }
         String message = "файл не найден в форме";
         List<Part> parts = multipart(ct, body);
+        boolean merge = false;
+        Part filePart = null;
         for (int i = 0; i < parts.size(); i++) {
             Part p = parts.get(i);
-            if (p.data == null || p.data.length == 0) continue;
+            if ("merge".equals(p.name) && p.data != null) {
+                String v = new String(p.data, StandardCharsets.UTF_8).trim();
+                merge = !v.isEmpty() && !"0".equals(v) && !"false".equalsIgnoreCase(v);
+            } else if (p.filename != null && !p.filename.isEmpty() && p.data != null && p.data.length > 0) {
+                filePart = p;
+            }
+        }
+        if (filePart != null) {
             try {
-                PackStore.Info info = store.save(p.filename, p.data);
+                boolean doMerge = merge && store.active() != null;
+                PackStore.Info info = store.save(filePart.filename, filePart.data, doMerge);
                 store.setActive(info.slug);
                 cachedStatus = null;
-                message = "загружено: " + info.name + " — принято " + info.pairs + " пар"
+                message = (doMerge ? "дополнено: " : "загружено: ") + info.name + " — всего " + info.pairs + " пар"
                         + (info.rejected > 0 ? ", отклонено валидатором " + info.rejected : "");
                 if (info.rejected > 0) message = message + "\n" + info.report;
             } catch (Exception e) {
                 message = "ошибка разбора: " + e.getMessage();
             }
-            break;
         }
         send(s, 200, "text/html; charset=utf-8",
                 page(message, false).getBytes(StandardCharsets.UTF_8));
@@ -402,11 +411,11 @@ public class RuServer {
         b.append("<meta name=viewport content='width=device-width,initial-scale=1'>");
         if (launched) b.append("<meta http-equiv=refresh content=4>");
         b.append("<title>MTGA RU</title><style>");
-        b.append("*{box-sizing:border-box}");
-        b.append("body{background:#101010;color:#e8e8e8;font:15px/1.45 -apple-system,Roboto,sans-serif;margin:0;padding:16px;max-width:820px;margin:0 auto;overflow-wrap:anywhere}");
+        b.append("*{box-sizing:border-box}html{-webkit-text-size-adjust:100%;text-size-adjust:100%}");
+        b.append("body{background:#101010;color:#e8e8e8;font:15px/1.45 -apple-system,Roboto,sans-serif;margin:0 auto;padding:16px;max-width:820px;overflow-wrap:anywhere}");
         b.append("h1{font-size:19px;margin:0 0 4px}h2{font-size:15px;margin:24px 0 8px;color:#cfeee0}");
         b.append(".muted{color:#8d8d8d;font-size:13px}");
-        b.append("button,input[type=file]{font:inherit}");
+        b.append("button,input[type=file]{font:inherit}input[type=file]{max-width:100%}");
         b.append("button{background:linear-gradient(180deg,#3aa76d,#2b7d4f);color:#fff;border:0;border-radius:12px;"
                 + "padding:12px 18px;font:600 15px/1.15 -apple-system,Roboto,sans-serif;letter-spacing:.2px;cursor:pointer;"
                 + "box-shadow:0 2px 0 #1d5a38,0 6px 16px rgba(0,0,0,.35);transition:transform .07s ease,box-shadow .07s ease,filter .12s}");
@@ -448,7 +457,7 @@ public class RuServer {
             b.append("<div class=muted style='margin-bottom:6px'>Активный перевод: <b>")
                     .append(esc(act.name)).append("</b> · ").append(act.pairs).append(" пар</div>");
             b.append("<form method=post action=/launch><button class=big>▶ Запустить игру с переводом</button></form>");
-            b.append("<div class=muted style='margin-top:8px'>Если MTG Arena уже запущена с этим же переводом — лаунчер просто откроет её, ничего не убивая. Если без перевода или перевод обновился — остановит и запустит заново. В фоне он ничего не держит: закрыли приложение — процесс завершён.</div>");
+            b.append("<div class=muted style='margin-top:8px'>Модуль KernelSU подключает перевод при старте процесса игры. Если MTG Arena уже открыта без перевода — закройте её полностью и запустите снова.</div>");
         }
         b.append("</div>");
 
@@ -534,11 +543,16 @@ public class RuServer {
         b.append("<div class=muted style='margin:8px 0'>Установка один раз: KernelSU Manager → Модули → Установить из файла → ");
         b.append("выбрать <code>").append(esc(module.ext().getAbsolutePath() + "/" + Module.ZIP)).append("</code>, затем перезагрузка.</div>");
         b.append("<form method=post action=/module style='display:inline'><button>Собрать файл модуля</button></form> ");
-        if (ok) b.append("<a href='/module.zip' style='color:#7ec97e'>скачать zip</a>");
+        if (new File(module.ext(), Module.ZIP).exists()) {
+            b.append("<a href='/module.zip' style='color:#7ec97e'>скачать zip</a>");
+        }
         b.append("</div>");
 
-        if (launched) {
-            b.append("<div class='card ok'>Игра запущена. Агент подключается к процессу — лог ниже обновляется автоматически.</div>");
+        if (launched && launchNotice != null) {
+            b.append("<div class='card ok'>").append(esc(launchNotice)).append("</div>");
+        }
+        if (jobNotice != null && !jobNotice.isEmpty()) {
+            b.append("<div class='card muted'>").append(esc(jobNotice)).append("</div>");
         }
         if (notice != null) {
             b.append("<div class='card ok'>").append(esc(notice)).append("</div>");
@@ -547,8 +561,11 @@ public class RuServer {
         /* --- загрузка перевода --- */
         b.append("<h2>Загрузить перевод</h2>");
         b.append("<form method=post action=/upload enctype=multipart/form-data>");
-        b.append("<div class=card><input type=file name=pack accept='.zip,.txt,text/plain'>");
-        b.append("<div class=muted style='margin:8px 0'>zip с <code>Text/*.txt</code> или один <code>.txt</code> в формате «английский=русский»</div>");
+        b.append("<div class=card><input type=file name=pack accept='.zip,.txt,.json,application/zip,text/plain,application/json'>");
+        b.append("<div class=muted style='margin:8px 0'>zip с <code>Text/*.txt</code> (или <code>.json</code>) либо один <code>.txt</code> в формате «английский=русский»</div>");
+        if (act != null) {
+            b.append("<label style='margin:6px 0 10px'><input type=checkbox name=merge value=1 checked> Дополнить текущий перевод (сохранить старые пары и добавить новые поверх)</label>");
+        }
         b.append("<button>Загрузить</button></div></form>");
 
         b.append("<h2>Правка карт</h2><div class=card><div class=muted>Поиск по английскому или русскому названию, ")
@@ -608,14 +625,18 @@ public class RuServer {
                 .append("Разрешение выдаётся один раз и дальше не спрашивается.</div>");
         b.append("<script>");
         b.append("function preset(v){if(v){document.getElementById('base').value=v;}}");
+        b.append("var wasRunning=").append(ts.running ? "true" : "false").append(";");
         b.append("function poll(){fetch('/update.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(s){");
         b.append("var ph=document.getElementById('ph'),pb=document.getElementById('pb'),pc=document.getElementById('pc'),pl=document.getElementById('pl');");
         b.append("if(ph)ph.textContent=s.phase;");
         b.append("if(pb)pb.style.width=(s.total>0?Math.round(100*s.done/s.total):0)+'%';");
         b.append("if(pc)pc.textContent=s.total>0?('переведено '+s.done+' из '+s.total+(s.failed?', пропущено '+s.failed:'')):'';");
         b.append("if(pl)pl.textContent=s.log;");
-        b.append("}).catch(function(){});}");
-        b.append("setInterval(poll,2500);poll();");
+        b.append("if(wasRunning&&!s.running){location.reload();return;}");
+        b.append("wasRunning=!!s.running;");
+        b.append("if(s.running)setTimeout(poll,2500);");
+        b.append("}).catch(function(){if(wasRunning)setTimeout(poll,4000);});}");
+        b.append("if(wasRunning)setTimeout(poll,2500);");
         if (jobRunning) b.append("setTimeout(function(){location.reload()},3000);");
         b.append("</script>");
         b.append("</body></html>");
@@ -643,7 +664,8 @@ public class RuServer {
         StringBuilder b = new StringBuilder();
         b.append("<!doctype html><html lang=ru><head><meta charset=utf-8>");
         b.append("<meta name=viewport content='width=device-width,initial-scale=1'><title>Карты</title><style>");
-        b.append("*{box-sizing:border-box}body{background:#101010;color:#e8e8e8;font:15px/1.45 -apple-system,Roboto,sans-serif;margin:0 auto;padding:16px;max-width:820px;overflow-wrap:anywhere}");
+        b.append("*{box-sizing:border-box}html{-webkit-text-size-adjust:100%;text-size-adjust:100%}");
+        b.append("body{background:#101010;color:#e8e8e8;font:15px/1.45 -apple-system,Roboto,sans-serif;margin:0 auto;padding:16px;max-width:820px;overflow-wrap:anywhere}");
         b.append("h1{font-size:18px;margin:0 0 10px}h2{font-size:15px;margin:20px 0 8px;color:#9fd}");
         b.append(".card{background:#1b1b1b;border:1px solid #2a2a2a;border-radius:10px;padding:12px;margin:10px 0}");
         b.append(".muted{color:#888;font-size:13px}.ok{color:#7ec97e}.warn{color:#e0b050}");
@@ -659,14 +681,14 @@ public class RuServer {
                 .append("<button>Искать</button><a href='/' style='color:#7ec97e;margin-left:8px'>на главную</a></div></form></div>");
 
         if (msg != null && !msg.isEmpty()) {
-            b.append("<div class=card ok>").append(esc(msg)).append("</div>");
+            b.append("<div class='card ok'>").append(esc(msg)).append("</div>");
         }
 
         if (grp > 0) {
             List<Cards.Entry> texts = cards.texts(grp);
             b.append("<h2>Тексты карты #").append(grp).append("</h2>");
             if (texts.isEmpty()) {
-                b.append("<div class=card muted>У этой карты нет текстовых правил в базе (только название).</div>");
+                b.append("<div class='card muted'>У этой карты нет текстовых правил в базе (только название).</div>");
             }
             for (int i = 0; i < texts.size(); i++) {
                 appendEditor(b, texts.get(i), query, grp);
@@ -677,7 +699,7 @@ public class RuServer {
             List<Cards.Entry> found = cards.search(query, 25);
             b.append("<h2>Найдено: ").append(found.size()).append("</h2>");
             if (found.isEmpty()) {
-                b.append("<div class=card muted>Ничего не найдено. Убедитесь, что модуль скопировал базы игры.</div>");
+                b.append("<div class='card muted'>Ничего не найдено. Убедитесь, что модуль скопировал базы игры.</div>");
             }
             for (int i = 0; i < found.size(); i++) {
                 Cards.Entry e = found.get(i);
@@ -689,7 +711,7 @@ public class RuServer {
                 }
             }
         } else if (grp == 0) {
-            b.append("<div class=card muted>Введите хотя бы два символа. Искать можно и по-русски, и по-английски.</div>");
+            b.append("<div class='card muted'>Введите хотя бы два символа. Искать можно и по-русски, и по-английски.</div>");
         }
 
         b.append("</body></html>");
@@ -699,7 +721,7 @@ public class RuServer {
     private void appendEditor(StringBuilder b, Cards.Entry e, String query, int grp) {
         boolean has = e.ru != null && !e.ru.trim().isEmpty();
         b.append("<div class=card>");
-        b.append("<div class=muted>").append("text".equals(e.kind) ? "правила карты" : "название карты");
+        b.append("<div class=muted>").append("text".equals(e.kind) ? "правила карты" : ("ui".equals(e.kind) ? "интерфейс" : "название карты"));
         if (e.title != null && !e.title.equals(e.en)) b.append(" · ").append(esc(e.title));
         b.append(has ? " · <span class=ok>переведено</span>" : " · <span class=warn>не переведено</span>");
         b.append("</div><div style='font-size:14px;margin:6px 0'>").append(esc(e.en)).append("</div>");
@@ -709,15 +731,44 @@ public class RuServer {
         b.append("<input type=hidden name=q value='").append(esc(query)).append("'>");
         b.append("<input type=hidden name=grp value='").append(grp).append("'>");
         b.append("<textarea name=ru>").append(esc(e.ru == null ? "" : e.ru)).append("</textarea>");
-        b.append("<div class=row style='margin-top:8px'><button>Сохранить</button></form>");
+        b.append("<div class=row style='margin-top:8px'><button>Сохранить</button></div></form>");
         if (has) {
-            b.append("<form method=post action=/pair_del style='display:inline'>");
+            b.append("<form method=post action=/pair_del style='margin-top:6px'>");
             b.append("<input type=hidden name=en value='").append(esc(e.en)).append("'>");
             b.append("<input type=hidden name=q value='").append(esc(query)).append("'>");
             b.append("<input type=hidden name=grp value='").append(grp).append("'>");
             b.append("<button class=red>Сбросить на английский</button></form>");
         }
-        b.append("</div></div>");
+        b.append("</div>");
+    }
+
+    private void saveLlmFromForm(Map<String, String> f) {
+        float temp = llm.temperature();
+        try {
+            if (f.get("temp") != null && !f.get("temp").trim().isEmpty()) {
+                temp = Float.parseFloat(f.get("temp").trim());
+            }
+        } catch (Exception ignored) {
+        }
+        String chosen = f.get("model");
+        if (f.get("model_custom") != null && !f.get("model_custom").trim().isEmpty()) {
+            chosen = f.get("model_custom").trim();
+        }
+        llm.save(f.get("base"), f.get("key"), chosen, f.get("prompt"), temp);
+    }
+
+    private static boolean isLocalOrigin(Map<String, String> headers) {
+        String origin = headers.get("origin");
+        if (origin != null && !origin.isEmpty()) {
+            return origin.startsWith("http://127.0.0.1:") || origin.startsWith("http://localhost:")
+                    || origin.equals("http://127.0.0.1") || origin.equals("http://localhost");
+        }
+        String ref = headers.get("referer");
+        if (ref != null && !ref.isEmpty()) {
+            return ref.startsWith("http://127.0.0.1:") || ref.startsWith("http://localhost:")
+                    || ref.startsWith("http://127.0.0.1/") || ref.startsWith("http://localhost/");
+        }
+        return true;
     }
 
     private static String dateStr(long ms) {
@@ -726,7 +777,11 @@ public class RuServer {
 
     private static String esc(String s) {
         if (s == null) return "";
-        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+        return s.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
     }
 
     /* ------------------------------------------------------------------ HTTP низкоуровнево */
@@ -766,6 +821,19 @@ public class RuServer {
         OutputStream out = s.getOutputStream();
         String head = "HTTP/1.1 " + code + " " + (code == 200 ? "OK" : "ERR") + "\r\n"
                 + "Content-Type: " + type + "\r\n"
+                + "Content-Length: " + body.length + "\r\n"
+                + "Cache-Control: no-store\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.ISO_8859_1));
+        out.write(body);
+        out.flush();
+    }
+
+    private static void sendAttachment(Socket s, String filename, String type, byte[] body) throws IOException {
+        OutputStream out = s.getOutputStream();
+        String head = "HTTP/1.1 200 OK\r\n"
+                + "Content-Type: " + type + "\r\n"
+                + "Content-Disposition: attachment; filename=\"" + filename + "\"\r\n"
                 + "Content-Length: " + body.length + "\r\n"
                 + "Cache-Control: no-store\r\n"
                 + "Connection: close\r\n\r\n";
@@ -832,7 +900,7 @@ public class RuServer {
         String[] bits = contentType.split(";");
         for (int i = 0; i < bits.length; i++) {
             String t = bits[i].trim();
-            if (t.startsWith("boundary=")) {
+            if (t.toLowerCase(Locale.US).startsWith("boundary=")) {
                 boundary = t.substring("boundary=".length()).replace("\"", "");
             }
         }
@@ -881,8 +949,17 @@ public class RuServer {
     }
 
     private static String attr(String header, String key) {
-        String needle = key + "=";
-        int i = header.indexOf(needle);
+        String low = header.toLowerCase(Locale.US);
+        String needle = key.toLowerCase(Locale.US) + "=";
+        int from = 0;
+        int i = -1;
+        while ((from = low.indexOf(needle, from)) >= 0) {
+            if (from == 0 || low.charAt(from - 1) == ';' || Character.isWhitespace(low.charAt(from - 1))) {
+                i = from;
+                break;
+            }
+            from += needle.length();
+        }
         if (i < 0) return null;
         int q = i + needle.length();
         if (q >= header.length()) return null;
@@ -898,13 +975,13 @@ public class RuServer {
     }
 
     private static byte[] readAll(File f) throws IOException {
-        java.io.FileInputStream in = new java.io.FileInputStream(f);
-        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
-        byte[] buf = new byte[65536];
-        int n;
-        while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-        in.close();
-        return b.toByteArray();
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+            return b.toByteArray();
+        }
     }
 
     private static int indexOf(byte[] hay, byte[] needle, int from) {

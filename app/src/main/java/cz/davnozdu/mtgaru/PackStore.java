@@ -55,16 +55,48 @@ public class PackStore {
     /* ------------------------------------------------------------------ запись */
 
     public Info save(String filename, byte[] data) throws IOException {
+        return save(filename, data, false);
+    }
+
+    /**
+     * Разбирает zip/txt/json и сохраняет пак.
+     * При mergeWithActive=true дополняет текущий активный перевод новыми проверенными парами,
+     * не теряя уже переведённые строки.
+     */
+    public Info save(String filename, byte[] data, boolean mergeWithActive) throws IOException {
         String name = (filename == null || filename.length() == 0) ? "pack" : new File(filename).getName();
 
-        Map<String, String> pairs = new LinkedHashMap<>();
+        Map<String, String> incoming = new LinkedHashMap<>();
         if (isZip(data)) {
-            readZip(data, pairs);
+            readZip(data, incoming);
+        } else if (name.toLowerCase(Locale.US).endsWith(".json")) {
+            merge(incoming, parseJson(new String(data, StandardCharsets.UTF_8)));
         } else {
-            merge(pairs, parseText(new String(data, StandardCharsets.UTF_8)));
+            merge(incoming, parseText(new String(data, StandardCharsets.UTF_8)));
         }
-        if (pairs.isEmpty()) throw new IOException("в файле не найдено ни одной пары «английский=русский»");
-        return savePairs(name, pairs);
+        if (incoming.isEmpty()) throw new IOException("в файле не найдено ни одной пары «английский=русский»");
+
+        Rules.Report report = new Rules.Report();
+        Map<String, String> checked = validate(incoming, report);
+        if (checked.isEmpty()) {
+            throw new IOException("ни одна строка не прошла проверку — " + report.text());
+        }
+
+        Map<String, String> finalPairs = new LinkedHashMap<>();
+        if (mergeWithActive && active() != null) {
+            try {
+                JSONObject prev = new JSONObject(activeJson());
+                java.util.Iterator<String> it = prev.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    String v = prev.optString(k, "");
+                    if (!k.isEmpty() && !v.isEmpty()) finalPairs.put(k, v);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        finalPairs.putAll(checked);
+        return writePack(name, finalPairs, report.total - report.ok, report.text());
     }
 
     /** Сохраняет словарь напрямую из Map (без потерь строк с '=' в rich-text тегах). */
@@ -77,13 +109,16 @@ public class PackStore {
         if (checked.isEmpty()) {
             throw new IOException("ни одна строка не прошла проверку — " + report.text());
         }
+        return writePack(name, checked, report.total - report.ok, report.text());
+    }
 
+    private Info writePack(String name, Map<String, String> checked, int rejected, String reportText) throws IOException {
         Info info = new Info();
         info.slug = uniqueSlug(slugify(name));
         info.name = name;
         info.pairs = checked.size();
-        info.rejected = report.total - report.ok;
-        info.report = report.text();
+        info.rejected = rejected;
+        info.report = reportText;
         info.time = System.currentTimeMillis();
 
         File dir = new File(root, info.slug);
@@ -305,14 +340,37 @@ public class PackStore {
             while ((entry = zin.getNextEntry()) != null) {
                 if (entry.isDirectory()) continue;
                 String n = entry.getName().toLowerCase(Locale.US);
-                if (!n.endsWith(".txt")) continue;
+                if (!n.endsWith(".txt") && !n.endsWith(".json")) continue;
                 ByteArrayOutputStream b = new ByteArrayOutputStream();
                 int r;
                 while ((r = zin.read(buf)) > 0) b.write(buf, 0, r);
-                merge(pairs, parseText(new String(b.toByteArray(), StandardCharsets.UTF_8)));
+                String content = new String(b.toByteArray(), StandardCharsets.UTF_8);
+                if (n.endsWith(".json")) {
+                    merge(pairs, parseJson(content));
+                } else {
+                    merge(pairs, parseText(content));
+                }
                 zin.closeEntry();
             }
         }
+    }
+
+    private static Map<String, String> parseJson(String text) {
+        Map<String, String> out = new LinkedHashMap<>();
+        try {
+            JSONObject o = new JSONObject(text);
+            java.util.Iterator<String> it = o.keys();
+            while (it.hasNext() && out.size() < MAX_PAIRS) {
+                String k = it.next();
+                Object val = o.opt(k);
+                if (val instanceof String) {
+                    String v = ((String) val).trim();
+                    if (!k.isEmpty() && !v.isEmpty()) out.put(k, v);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
     }
 
     /** Ищет первый '=' вне rich-text тегов <...>. */
