@@ -67,8 +67,8 @@ public class Export {
     }
 
     /** Возвращает текст-отчёт (сколько строк выгружено) или бросает IOException. */
-    public String build(PackStore store) throws IOException {
-        Map<String, String> strings = missing(store);
+    public String build(PackStore store, boolean flavor) throws IOException {
+        Map<String, String> strings = missing(store, false, flavor);
         Stats st = last;
         writeZip(strings, store, st.uiTotal, st.uiMissing, st.nameTotal, st.nameMissing, st.textTotal, st.textMissing);
         return "непереведённого: интерфейс " + st.uiMissing + ", имена карт " + st.nameMissing
@@ -116,14 +116,14 @@ public class Export {
 
     /** id -> английский текст: всё, чего нет в активном переводе. */
     public Map<String, String> missing(PackStore store) throws IOException {
-        return missing(store, false);
+        return missing(store, false, false);
     }
 
     /**
      * @param everything true — брать все строки баз, не глядя на текущий перевод
      *                   (кнопка «перевести всё с нуля»).
      */
-    public Map<String, String> missing(PackStore store, boolean everything) throws IOException {
+    public Map<String, String> missing(PackStore store, boolean everything, boolean flavor) throws IOException {
         File ui = copyRaw("Raw_ClientLocalization");
         File cards = copyRaw("Raw_CardDatabase");
         if (ui == null && cards == null) {
@@ -166,10 +166,20 @@ public class Export {
                         strings.put(id, en);
                     }
                 }
+                // флейвор (художественные цитаты) — треть объёма текстов; переводим только по галочке
+                Set<Integer> flavorIds = new HashSet<Integer>();
+                if (!flavor) {
+                    try (Cursor f = db.rawQuery("select distinct FlavorTextId from Cards where FlavorTextId > 0", null)) {
+                        while (f.moveToNext()) flavorIds.add(f.getInt(0));
+                    } catch (Exception ignored) {
+                        // в базе нет колонки — фильтровать нечего
+                    }
+                }
                 try (Cursor t = db.rawQuery(
                         "select LocId, Loc from Localizations_enUS where Formatted = 0 and Loc is not null and Loc <> ''", null)) {
                     while (t.moveToNext()) {
                         st.textTotal++;
+                        if (flavorIds.contains(t.getInt(0))) continue;
                         String en = t.getString(1);
                         String id = "text:" + t.getInt(0);
                         if (Rules.skip(id, en)) continue;
@@ -282,7 +292,8 @@ public class Export {
             int n = 0;
             while (it.hasNext() && n < 4000) {
                 String k = it.next();
-                if (k.indexOf('\t') >= 0 || k.indexOf('\n') >= 0) continue;
+                if (k.startsWith(Rules.REGEX_PREFIX)) continue;
+                if (k.indexOf('\t') >= 0 || k.indexOf('\n') >= 0 || k.indexOf('\r') >= 0) continue;
                 b.append(k).append('\t').append(o.optString(k, "").replace("\t", " ")).append('\n');
                 n++;
             }
@@ -298,7 +309,10 @@ public class Export {
         try {
             JSONObject o = new JSONObject(store.activeJson());
             java.util.Iterator<String> it = o.keys();
-            while (it.hasNext()) out.add(norm(it.next()));
+            while (it.hasNext()) {
+                String k = it.next();
+                if (!k.startsWith(Rules.REGEX_PREFIX)) out.add(norm(k));
+            }
         } catch (Exception ignored) {
         }
         return out;

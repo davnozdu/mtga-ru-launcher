@@ -29,4 +29,10 @@ if [ -n "$PKG" ]; then
 fi
 
 cp -f "$MODDIR/watch.sh" "$D/watch.sh" && chmod 755 "$D/watch.sh"
-setsid "$D/watch.sh" >/dev/null 2>&1 &
+rm -f "$D/run.js"          # старое место словаря: теперь run.js лежит в каталоге лаунчера
+rm -rf "$D/watch.lock" "$D"/inj-*   # после перезагрузки старые блокировки недействительны
+
+# Надзиратель: если watcher упадёт или его убьют, через 10 с он поднимется снова.
+# Второй экземпляр watch.sh сразу выходит (блокировка), так что цикл ничего не дублирует.
+setsid sh -c 'echo -1000 > /proc/$$/oom_score_adj 2>/dev/null
+  while true; do "'"$D"'/watch.sh"; sleep 10; done' >/dev/null 2>&1 &

@@ -49,12 +49,22 @@ public class Module {
         }
     }
 
+    /** Последние ~8 КБ лога: читаем только хвост файла, а не весь лог целиком. */
     public String log() {
         File f = new File(ext(), "module.log");
         if (!f.exists()) return "(лог модуля пуст)";
-        try {
-            String s = read(f);
-            return s.length() > 8000 ? s.substring(s.length() - 8000) : s;
+        try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "r")) {
+            long len = r.length();
+            int n = (int) Math.min(len, 8192);
+            byte[] buf = new byte[n];
+            r.seek(len - n);
+            r.readFully(buf);
+            String s = new String(buf, StandardCharsets.UTF_8);
+            if (len > n) {
+                int nl = s.indexOf('\n');          // начинаем с целой строки (и не с середины UTF-8)
+                if (nl >= 0) s = s.substring(nl + 1);
+            }
+            return s;
         } catch (IOException e) {
             return "ошибка чтения: " + e.getMessage();
         }

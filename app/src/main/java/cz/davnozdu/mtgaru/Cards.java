@@ -4,7 +4,6 @@ import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -42,19 +41,32 @@ public class Cards {
         return SQLiteDatabase.openDatabase(f.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
     }
 
-    /** Активный перевод в виде en -> ru. */
-    public Map<String, String> current() {
+    private String cacheKey = null;
+    private Map<String, String> cache = null;
+
+    /**
+     * Активный перевод в виде en -> ru. Разбор 13 МБ JSON на каждый поиск давал десятки МБ
+     * мусора на запрос, поэтому держим одну копию, пока файл словаря не изменился.
+     */
+    public synchronized Map<String, String> current() {
+        java.io.File f = store.activeFile();
+        String key = f == null ? "" : f.getAbsolutePath() + ":" + f.length() + ":" + f.lastModified();
+        if (cache != null && key.equals(cacheKey)) return cache;
         Map<String, String> out = new LinkedHashMap<>();
-        try {
-            JSONObject o = new JSONObject(store.activeJson());
-            java.util.Iterator<String> it = o.keys();
-            while (it.hasNext()) {
-                String k = it.next();
-                out.put(k, o.optString(k, ""));
+        if (f != null) {
+            try {
+                JSONObject o = new JSONObject(store.activeJson());
+                java.util.Iterator<String> it = o.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    out.put(k, o.optString(k, ""));
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
-        return out;
+        cache = java.util.Collections.unmodifiableMap(out);
+        cacheKey = key;
+        return cache;
     }
 
     /** Поиск: сначала по русскому переводу, потом по английскому названию. */
@@ -67,6 +79,7 @@ public class Cards {
         // 1) по русскому: находим английские строки, у которых перевод содержит запрос
         List<String> byRussian = new ArrayList<>();
         for (Map.Entry<String, String> e : pairs.entrySet()) {
+            if (e.getKey().startsWith(Rules.REGEX_PREFIX)) continue;   // регулярки XUnity — не строки игры
             if (e.getValue().toLowerCase(Locale.ROOT).contains(needle)) byRussian.add(e.getKey());
             if (byRussian.size() >= limit) break;
         }
@@ -126,6 +139,28 @@ public class Cards {
         return out;
     }
 
+    /**
+     * AbilityIds в базе MTGA — строка "abilityId:textId,abilityId:textId,…"; на всякий случай
+     * понимаем и JSON-массив "[id, id]". Берём id способности (часть до ':').
+     */
+    static List<Integer> parseAbilityIds(String ids) {
+        List<Integer> out = new ArrayList<>();
+        if (ids == null) return out;
+        String[] parts = ids.replace("[", "").replace("]", "").replace("\"", "").split("[,;\\s]+");
+        for (int i = 0; i < parts.length && out.size() < 40; i++) {
+            String p = parts[i].trim();
+            int colon = p.indexOf(':');
+            if (colon >= 0) p = p.substring(0, colon);
+            if (p.isEmpty()) continue;
+            try {
+                int id = Integer.parseInt(p.trim());
+                if (id > 0 && !out.contains(id)) out.add(id);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return out;
+    }
+
     /** Тексты правил карты: Abilities -> Localizations_enUS. */
     public List<Entry> texts(int grpId) {
         List<Entry> out = new ArrayList<>();
@@ -145,12 +180,7 @@ public class Cards {
             }
             if (ids == null || ids.isEmpty()) return out;
 
-            List<Integer> abilityIds = new ArrayList<>();
-            try {
-                JSONArray arr = new JSONArray(ids);
-                for (int i = 0; i < arr.length() && i < 40; i++) abilityIds.add(arr.optInt(i));
-            } catch (Exception ignored) {
-            }
+            List<Integer> abilityIds = parseAbilityIds(ids);
             for (int i = 0; i < abilityIds.size(); i++) {
                 try (Cursor a = db.rawQuery(
                         "select l.Loc from Abilities ab join Localizations_enUS l on l.LocId = ab.TextId "

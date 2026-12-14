@@ -8,7 +8,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.FileInputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -25,49 +27,104 @@ public class Injector {
         this.module = new Module(this.ctx);
     }
 
-    public String launchWithActive(PackStore store) {
-        String slug = store.active();
-        if (slug == null) return "Сначала выберите перевод";
+    private static final Object LOCK = new Object();
 
-        String dict;
-        try {
-            dict = store.activeJson();
-        } catch (IOException e) {
-            return "Не читается выбранный пак: " + e.getMessage();
-        }
+    /**
+     * Пересобирает run.js (словарь активного перевода + агент) во внешнем каталоге — его
+     * подключает модуль при любом старте игры, в том числе не через лаунчер. Вызывается при
+     * каждой смене активного перевода. Нет активного перевода — run.js удаляется, чтобы модуль
+     * не подключал удалённый или старый словарь.
+     *
+     * @return null при успехе, иначе текст ошибки
+     */
+    public String rebuild(PackStore store) {
+        synchronized (LOCK) {
+            File runJs = new File(module.ext(), "run.js");
+            File tmpJs = new File(module.ext(), "run.js.tmp");
+            File stampFile = new File(module.ext(), "run.js.stamp");
+            File dict = store.activeFile();
+            if (dict == null) {
+                runJs.delete();
+                stampFile.delete();
+                return null;
+            }
 
-        String agent;
-        try {
-            agent = readAsset("agent.js");
-        } catch (IOException e) {
-            return "В APK нет агента (assets/agent.js): " + e.getMessage();
-        }
-
-        File runJs = new File(module.ext(), "run.js");
-        File tmpJs = new File(module.ext(), "run.js.tmp");
-        try (FileOutputStream out = new FileOutputStream(tmpJs)) {
-            out.write(("var __RU_DICT__ = ").getBytes(StandardCharsets.UTF_8));
-            out.write(dict.getBytes(StandardCharsets.UTF_8));
-            out.write(";\n".getBytes(StandardCharsets.UTF_8));
-            out.write(agent.getBytes(StandardCharsets.UTF_8));
-            out.flush();
-        } catch (IOException e) {
-            tmpJs.delete();
-            return "Не удалось собрать run.js: " + e.getMessage();
-        }
-        if (!tmpJs.renameTo(runJs)) {
-            try (FileOutputStream out = new FileOutputStream(runJs)) {
-                out.write(("var __RU_DICT__ = ").getBytes(StandardCharsets.UTF_8));
-                out.write(dict.getBytes(StandardCharsets.UTF_8));
+            // словарь и агент копируются потоком: 13 МБ словаря не поднимаются в память строкой
+            try (OutputStream out = new FileOutputStream(tmpJs)) {
+                out.write("var __RU_DICT__ = ".getBytes(StandardCharsets.UTF_8));
+                try (InputStream in = new FileInputStream(dict)) {
+                    copy(in, out);
+                }
                 out.write(";\n".getBytes(StandardCharsets.UTF_8));
-                out.write(agent.getBytes(StandardCharsets.UTF_8));
+                try (InputStream in = ctx.getAssets().open("agent.js")) {
+                    copy(in, out);
+                } catch (IOException e) {
+                    throw new IOException("в APK нет агента (assets/agent.js): " + e.getMessage());
+                }
                 out.flush();
             } catch (IOException e) {
                 tmpJs.delete();
-                return "Не удалось записать run.js: " + e.getMessage();
+                return "Не удалось собрать run.js: " + e.getMessage();
             }
-            tmpJs.delete();
+            if (!tmpJs.renameTo(runJs)) {
+                runJs.delete();
+                if (!tmpJs.renameTo(runJs)) {
+                    tmpJs.delete();
+                    return "Не удалось записать run.js";
+                }
+            }
+            writeText(stampFile, stamp(dict));
+            return null;
         }
+    }
+
+    /**
+     * При старте процесса: пересобрать, только если run.js не соответствует активному
+     * переводу или версии приложения (после обновления APK агент мог измениться).
+     */
+    public String rebuildIfStale(PackStore store) {
+        File dict = store.activeFile();
+        File runJs = new File(module.ext(), "run.js");
+        if (dict == null) return runJs.exists() ? rebuild(store) : null;
+        String want = stamp(dict);
+        String have = readText(new File(module.ext(), "run.js.stamp"));
+        if (runJs.exists() && want.equals(have)) return null;
+        return rebuild(store);
+    }
+
+    private String stamp(File dict) {
+        return Updater.currentCode(ctx) + ":" + dict.getAbsolutePath() + ":" + dict.length() + ":" + dict.lastModified();
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+    }
+
+    private static void writeText(File f, String s) {
+        try (OutputStream o = new FileOutputStream(f)) {
+            o.write(s.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static String readText(File f) {
+        if (!f.exists()) return "";
+        try (InputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            copy(in, b);
+            return new String(b.toByteArray(), StandardCharsets.UTF_8).trim();
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    public String launchWithActive(PackStore store) {
+        if (store.active() == null) return "Сначала выберите перевод";
+
+        String err = rebuild(store);
+        if (err != null) return err;
 
         PackageManager pm = ctx.getPackageManager();
         Intent i = pm.getLaunchIntentForPackage(RuServer.GAME);
@@ -80,15 +137,5 @@ public class Injector {
 
     public String readLog() {
         return module.log();
-    }
-
-    private String readAsset(String name) throws IOException {
-        try (InputStream in = ctx.getAssets().open(name)) {
-            ByteArrayOutputStream b = new ByteArrayOutputStream();
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-            return new String(b.toByteArray(), StandardCharsets.UTF_8);
-        }
     }
 }

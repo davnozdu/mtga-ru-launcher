@@ -62,7 +62,15 @@ public class Translate {
     public volatile boolean doUi = true;
     public volatile boolean doNames = true;
     public volatile boolean doTexts = true;
+    /** Флейвор-тексты карт (художественные цитаты): по умолчанию не переводим. */
+    public volatile boolean doFlavor = false;
+    /** Сколько пачек переводить параллельно: 1 (по умолчанию) … 4. */
+    public volatile int threads = 1;
+    public static final int MAX_THREADS = 4;
     private volatile boolean fromScratch = false;
+    /** Продолжение задачи, прерванной убийством процесса: прогресс не сбрасывается. */
+    private volatile boolean resuming = false;
+    private static final int MAX_RESUMES = 3;
 
     public Translate(Context context, PackStore store) {
         this.ctx = context.getApplicationContext();
@@ -73,14 +81,59 @@ public class Translate {
         doUi = prefs.getBoolean("ui", true);
         doNames = prefs.getBoolean("names", true);
         doTexts = prefs.getBoolean("texts", true);
+        threads = clampThreads(prefs.getInt("threads", 1));
+        doFlavor = prefs.getBoolean("flavor", false);
+    }
+
+    private static int clampThreads(int n) {
+        return Math.max(1, Math.min(MAX_THREADS, n));
+    }
+
+    /** Сохраняет число потоков перевода (1–4). */
+    public void setThreads(int n) {
+        threads = clampThreads(n);
+        prefs.edit().putInt("threads", threads).apply();
     }
 
     /** Сохраняет выбор галочек. */
-    public void setScope(boolean ui, boolean names, boolean texts) {
+    public void setScope(boolean ui, boolean names, boolean texts, boolean flavor) {
         doUi = ui;
         doNames = names;
         doTexts = texts;
-        prefs.edit().putBoolean("ui", ui).putBoolean("names", names).putBoolean("texts", texts).apply();
+        doFlavor = flavor;
+        prefs.edit().putBoolean("ui", ui).putBoolean("names", names).putBoolean("texts", texts)
+                .putBoolean("flavor", flavor).apply();
+    }
+
+    private volatile java.util.Set<String> keepEnglish = new java.util.HashSet<String>();
+
+    private File keepFile() {
+        File dir = ctx.getExternalFilesDir(null);
+        return new File(dir == null ? ctx.getFilesDir() : dir, "llm-keep-english.json");
+    }
+
+    private static java.util.Set<String> loadSet(File f) {
+        java.util.Set<String> out = new java.util.HashSet<String>();
+        if (!f.exists()) return out;
+        try (FileInputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+            org.json.JSONArray a = new org.json.JSONArray(new String(b.toByteArray(), StandardCharsets.UTF_8));
+            for (int i = 0; i < a.length(); i++) out.add(a.optString(i));
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private static void saveSet(File f, java.util.Set<String> set) {
+        org.json.JSONArray a = new org.json.JSONArray();
+        for (String s : set) a.put(s);
+        try (FileOutputStream out = new FileOutputStream(f)) {
+            out.write(a.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
+        }
     }
 
     public File progressFile() {
@@ -117,6 +170,28 @@ public class Translate {
     /* --------------------------------------------------------------- запуск */
 
     public synchronized boolean start(boolean scratch) {
+        return startJob(scratch, false);
+    }
+
+    /**
+     * Если прошлый перевод оборвался вместе с процессом (система убила приложение),
+     * продолжаем его с сохранённого прогресса. Не больше MAX_RESUMES раз подряд — чтобы
+     * не попасть в цикл, если процесс убивает сама задача (например, нехватка памяти).
+     */
+    public synchronized void resumeIfInterrupted() {
+        if (state.running || !prefs.getBoolean("resume", false)) return;
+        int n = prefs.getInt("resume_count", 0);
+        if (n >= MAX_RESUMES) {
+            prefs.edit().putBoolean("resume", false).putInt("resume_count", 0).apply();
+            add("перевод прерывался " + n + " раза подряд — автопродолжение выключено, запустите вручную");
+            return;
+        }
+        prefs.edit().putInt("resume_count", n + 1).commit();
+        add("продолжаю перевод, прерванный закрытием приложения (попытка " + (n + 1) + ")");
+        startJob(prefs.getBoolean("resume_scratch", false), true);
+    }
+
+    private boolean startJob(boolean scratch, boolean resume) {
         if (state.running) return false;
         if (!llm.configured()) {
             state.error = "не задан провайдер, ключ или модель — откройте «Нейросеть» ниже";
@@ -124,6 +199,12 @@ public class Translate {
         }
         cancel = false;
         fromScratch = scratch;
+        resuming = resume;
+        // метка «задача идёт»: снимается в finally; если процесс убьют, она останется
+        android.content.SharedPreferences.Editor ed = prefs.edit()
+                .putBoolean("resume", true).putBoolean("resume_scratch", scratch);
+        if (!resume) ed.putInt("resume_count", 0);
+        ed.commit();
         state.running = true;
         Fgs.start(ctx);   // переводим минутами — процесс не должен замерзать
         state.phase = "подготовка";
@@ -157,9 +238,11 @@ public class Translate {
                                 + ":" + st[i].getLineNumber());
                     }
                 } finally {
+                    // дошли сюда — задача завершилась сама (успех, ошибка или «Остановить»)
+                    prefs.edit().putBoolean("resume", false).putInt("resume_count", 0).apply();
                     state.running = false;
                     state.phase = "простой";
-                    Fgs.stopIfIdle(ctx, false);   // работа кончилась и экран не смотрит — службу гасим
+                    Fgs.stopIfIdle(ctx);   // работа кончилась и экран не смотрит — службу гасим
                     if (wl != null && wl.isHeld()) {
                         try {
                             wl.release();
@@ -193,7 +276,7 @@ public class Translate {
         add(fromScratch ? "режим: всё с нуля" : "режим: только то, чего нет в текущем переводе");
         Map<String, String> missing;
         try {
-            missing = export.missing(store, fromScratch);
+            missing = export.missing(store, fromScratch, doFlavor);
         } catch (IOException e) {
             state.error = e.getMessage();
             add("нет данных: " + e.getMessage());
@@ -201,8 +284,14 @@ public class Translate {
         }
         add("непереведённого: " + missing.size());
 
-        Map<String, String> done = fromScratch ? new LinkedHashMap<String, String>() : load(progressFile());
-        if (fromScratch) save(progressFile(), done);
+        // «с нуля» сбрасывает прогресс только при первом запуске, не при продолжении после убийства
+        boolean reset = fromScratch && !resuming;
+        Map<String, String> done = reset ? new LinkedHashMap<String, String>() : load(progressFile());
+        if (reset) save(progressFile(), done);
+        // строки, которые модель сознательно оставила по-английски (бренды, имена собственные):
+        // не отправляем их повторно при каждом запуске
+        keepEnglish = reset ? new java.util.HashSet<String>() : loadSet(keepFile());
+        int kept = 0;
 
         List<String> ui = new ArrayList<>();
         List<String> names = new ArrayList<>();
@@ -210,6 +299,10 @@ public class Translate {
         for (Map.Entry<String, String> e : missing.entrySet()) {
             String id = e.getKey();
             if (done.containsKey(id)) continue;
+            if (keepEnglish.contains(id)) {
+                kept++;
+                continue;
+            }
             String kind = id.substring(0, id.indexOf(':'));
             if ("ui".equals(kind)) {
                 if (doUi) ui.add(id);
@@ -219,8 +312,9 @@ public class Translate {
                 texts.add(id);
             }
         }
+        if (kept > 0) add("оставлено по-английски по решению модели (не повторяем): " + kept);
         add("выбрано: интерфейс " + (doUi ? "да" : "нет") + ", имена " + (doNames ? "да" : "нет")
-                + ", тексты " + (doTexts ? "да" : "нет"));
+                + ", тексты " + (doTexts ? "да" : "нет") + ", флейвор " + (doFlavor ? "да" : "нет"));
 
         state.total = ui.size() + names.size() + texts.size();
         add("к переводу: интерфейс " + ui.size() + ", имена " + names.size() + ", тексты " + texts.size());
@@ -269,7 +363,9 @@ public class Translate {
         module.requestDbs();
         long deadline = System.currentTimeMillis() + 180000L;
         while (System.currentTimeMillis() < deadline && !cancel) {
-            boolean statusUpdated = statusFile.exists() && statusFile.lastModified() > prevStatusTs;
+            // "dbs <ts>" модуль пишет только после копирования баз; "watching" при рестарте watcher'а не считается
+            boolean statusUpdated = statusFile.exists() && statusFile.lastModified() > prevStatusTs
+                    && readHead(statusFile).startsWith("dbs");
             boolean filesUpdated = ui.exists() && ui.length() > 1024 && cards.exists() && cards.length() > 1024
                     && (ui.lastModified() > prevUiTs || cards.lastModified() > prevCardsTs || statusUpdated);
             if (filesUpdated) {
@@ -283,8 +379,8 @@ public class Translate {
     }
 
     /**
-     * Перевод пачками в несколько потоков: одна пачка у провайдера идёт десятки секунд,
-     * поэтому четыре параллельных запроса дают вчетверо больше строк в час.
+     * Перевод пачками в threads потоков (настройка, по умолчанию 1): одна пачка у провайдера
+     * идёт десятки секунд, параллельные запросы ускоряют, но чаще упираются в лимиты провайдера.
      */
     private void translate(List<String> ids, Map<String, String> missing, Map<String, String> done,
                            int batchSize, String label) {
@@ -313,11 +409,11 @@ public class Translate {
         final String tag = label;
         final Object lock = new Object();
         final java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger(0);
-        int workers = Math.min(4, Math.max(1, batches.size()));
+        int workers = Math.min(clampThreads(threads), Math.max(1, batches.size()));
         add(tag + ": " + batches.size() + " пачек, потоков " + workers);
         state.phase = tag + ": 0/" + state.total;
 
-        List<Thread> threads = new ArrayList<Thread>();
+        List<Thread> pool = new ArrayList<Thread>();
         for (int w = 0; w < workers; w++) {
             Thread t = new Thread(new Runnable() {
                 @Override
@@ -335,11 +431,11 @@ public class Translate {
             });
             t.setDaemon(true);
             t.start();
-            threads.add(t);
+            pool.add(t);
         }
-        for (int i = 0; i < threads.size(); i++) {
+        for (int i = 0; i < pool.size(); i++) {
             try {
-                threads.get(i).join();
+                pool.get(i).join();
             } catch (InterruptedException ignored) {
             }
         }
@@ -400,7 +496,14 @@ public class Translate {
                 batchFailed++;
                 continue;
             }
-            ru = ru.replace('\n', ' ').replace('\r', ' ').trim();
+            ru = fitNewlines(en, ru);
+            if (ru.trim().equals(en.trim())) {
+                // модель не стала переводить (бренд, имя, код) — запоминаем, чтобы не гонять заново
+                synchronized (lock) {
+                    keepEnglish.add(id);
+                }
+                continue;
+            }
             Rules.Verdict verdict = Rules.check(id, en, ru);
             if (!verdict.ok) {
                 if (verdict.reason.startsWith("текст правил не влезает")) {
@@ -432,6 +535,7 @@ public class Translate {
                 }
             }
             save(progressFile(), done);
+            saveSet(keepFile(), keepEnglish);
             state.phase = label + ": " + state.done + "/" + state.total;
         }
     }
@@ -505,7 +609,7 @@ public class Translate {
             String id = ids.get(i);
             String ru = got.get(id);
             if (ru == null || ru.trim().isEmpty()) continue;
-            ru = ru.replace('\n', ' ').replace('\r', ' ').trim();
+            ru = fitNewlines(missing.get(id), ru);
             if (Rules.check(id, missing.get(id), ru).ok) fixed.put(id, ru);
         }
         add("сокращено под рамку: " + fixed.size() + " из " + ids.size());
@@ -584,8 +688,8 @@ public class Translate {
             }
             char n = s.charAt(++i);
             switch (n) {
-                case 'n': b.append(' '); break;
-                case 'r': b.append(' '); break;
+                case 'n': b.append('\n'); break;
+                case 'r': b.append('\r'); break;
                 case 't': b.append(' '); break;
                 case '"': b.append('"'); break;
                 case '\\': b.append('\\'); break;
@@ -608,18 +712,21 @@ public class Translate {
         return b.toString();
     }
 
-    /** Разметка и плейсхолдеры должны совпасть по количеству. */
-    private static boolean compatible(String en, String ru) {
-        return count(en, '{') == count(ru, '{')
-                && count(en, '}') == count(ru, '}')
-                && count(en, '<') == count(ru, '<')
-                && count(en, '>') == count(ru, '>');
-    }
-
-    private static int count(String s, char c) {
-        int n = 0;
-        for (int i = 0; i < s.length(); i++) if (s.charAt(i) == c) n++;
-        return n;
+    /**
+     * Переводы строк в ответе модели: у однострочного оригинала склеиваем в одну строку,
+     * у многострочного (несколько способностей, режимы «Выберите одно —») сохраняем и
+     * приводим к стилю оригинала (LF или CRLF). Влезание в рамку потом проверяет Rules.fitsFrame.
+     */
+    static String fitNewlines(String en, String ru) {
+        String t = ru.replace("\r\n", "\n").replace('\r', '\n').trim();
+        if (Rules.newlines(en) == 0) return t.replace('\n', ' ').replaceAll(" {2,}", " ");
+        StringBuilder b = new StringBuilder(t.length());
+        String[] parts = t.split("\n", -1);
+        for (int i = 0; i < parts.length; i++) {
+            if (i > 0) b.append(en.contains("\r\n") ? "\r\n" : "\n");
+            b.append(parts[i].trim());
+        }
+        return b.toString();
     }
 
     private static boolean hasLetters(String s) {
@@ -631,6 +738,16 @@ public class Translate {
 
     private static String cut(String s) {
         return s.length() > 60 ? s.substring(0, 60) + "…" : s;
+    }
+
+    private static String readHead(File f) {
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] buf = new byte[64];
+            int n = in.read(buf);
+            return n > 0 ? new String(buf, 0, n, StandardCharsets.UTF_8).trim() : "";
+        } catch (IOException e) {
+            return "";
+        }
     }
 
     private static void sleep(long ms) {

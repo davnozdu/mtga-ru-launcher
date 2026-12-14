@@ -24,9 +24,6 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 1001;
     private static final int REQ_NOTIF = 1002;
 
-    private static RuServer sharedServer;
-    private static int sharedPort = -1;
-
     private RuServer server;
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
@@ -35,14 +32,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        synchronized (MainActivity.class) {
-            if (sharedServer == null || sharedPort < 0) {
-                sharedServer = new RuServer(this);
-                sharedPort = sharedServer.start();
-            }
-            server = sharedServer;
-        }
-        int port = sharedPort;
+        server = RuServer.obtain(this);
+        int port = server.port();
 
         askNotifications();
         askBattery();
@@ -86,7 +77,8 @@ public class MainActivity extends Activity {
                     + "Не удалось занять порт для локального интерфейса.</body></html>",
                     "text/html; charset=utf-8", "UTF-8");
         } else {
-            web.loadUrl("http://127.0.0.1:" + port + "/");
+            // токен сессии уходит в cookie; без него сервер не отвечает другим приложениям и сайтам
+            web.loadUrl("http://127.0.0.1:" + port + "/auth?t=" + server.token());
         }
 
         setContentView(web, new ViewGroup.LayoutParams(
@@ -148,11 +140,21 @@ public class MainActivity extends Activity {
         super.onResume();
         Fgs.visible = true;
         Fgs.start(this);
+        Intent confirm = Updater.pendingConfirm;
+        if (confirm != null) {
+            Updater.pendingConfirm = null;
+            try {
+                startActivity(confirm);
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     @Override
     protected void onPause() {
         Fgs.visible = false;
+        // свернули без фоновой работы — уведомление службы не нужно
+        Fgs.stopIfIdle(this);
         super.onPause();
     }
 
@@ -163,18 +165,18 @@ public class MainActivity extends Activity {
             fileCallback = null;
         }
         Fgs.visible = false;
-        boolean busy = server != null && server.isBusy();
-        Fgs.stopIfIdle(this, busy);
-        if (!busy && server != null) {
-            synchronized (MainActivity.class) {
-                if (sharedServer == server) {
-                    server.stop();
-                    sharedServer = null;
-                    sharedPort = -1;
-                }
-            }
+        Fgs.stopIfIdle(this);
+        RuServer.release(server);      // занятый работой сервер остаётся жить в службе
+        server = null;
+        if (web != null) {
+            // WebView держит активность: отцепляем от окна и уничтожаем, чтобы её не удерживать
+            ViewGroup parent = (ViewGroup) web.getParent();
+            if (parent != null) parent.removeView(web);
+            web.setWebChromeClient(null);
+            web.setDownloadListener(null);
+            web.destroy();
+            web = null;
         }
-        if (web != null) web.destroy();
         super.onDestroy();
     }
 }

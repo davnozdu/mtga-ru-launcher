@@ -37,9 +37,13 @@ public class Fgs extends Service {
         }
     }
 
-    /** Гасим только если пользователь не смотрит на приложение и перевода нет. */
-    public static void stopIfIdle(Context c, boolean jobRunning) {
-        if (visible || jobRunning) return;
+    /** Сервер интерфейса: по нему узнаём, идёт ли фоновая работа (перевод, сборка, экспорт). */
+    public static volatile RuServer server = null;
+
+    /** Гасим только если пользователь не смотрит на приложение и никакой работы нет. */
+    public static void stopIfIdle(Context c) {
+        RuServer s = server;
+        if (visible || (s != null && s.isBusy())) return;
         try {
             c.stopService(new Intent(c, Fgs.class));
         } catch (Exception ignored) {
@@ -75,11 +79,24 @@ public class Fgs extends Service {
                 .setOngoing(true)
                 .setContentIntent(pi);
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(ID, b.build(), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(ID, b.build());
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(ID, b.build(), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(ID, b.build());
+            }
+        } catch (RuntimeException e) {
+            // Android 12+ может запретить foreground при перезапуске из фона — работаем без него
         }
+
+        // intent == null: система сама перезапустила службу после убийства процесса.
+        // Поднимаем сервер — он продолжит прерванный перевод.
+        RuServer s = RuServer.obtain(this);
+
+        // пока идёт работа — просим систему перезапустить нас, если процесс убьют
+        if (s.isBusy()) return START_STICKY;
+        // перезапуск после убийства, а продолжать нечего и экран закрыт — уходим
+        if (!visible) stopSelf();
         return START_NOT_STICKY;
     }
 

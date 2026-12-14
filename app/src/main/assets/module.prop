@@ -1,6 +1,6 @@
 id=mtga_ru
 name=MTGA RU autopatch
-version=1.0
-versionCode=10
+version=1.1
+versionCode=11
 author=davnozdu
-description=Автоподхват запуска MTG Arena: русский перевод накладывается в памяти при старте игры. Файлы игры не изменяются.
+description=Автоподхват запуска MTG Arena: русский перевод накладывается в памяти при старте игры. Файлы игры не изменяются. Также ставит обновления лаунчера.

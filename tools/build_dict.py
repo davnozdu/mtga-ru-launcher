@@ -26,6 +26,44 @@ def norm(s: str) -> str:
     return re.sub(r"\s+", " ", TAG.sub(" ", s)).strip().lower()
 
 
+ESC = {"n": "\n", "r": "\r", "t": "\t", "=": "=", "/": "/", "\\": "\\"}
+
+
+def unescape(s: str) -> str:
+    """Экранирование XUnity: \\n \\r \\t \\= \\/ \\\\. Прочее (\\. \\+ \\1 в регулярках) — как есть."""
+    out, i = [], 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s) and s[i + 1] in ESC:
+            out.append(ESC[s[i + 1]])
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def separator(line: str) -> int:
+    """Первый неэкранированный '=' вне тегов <…> (как в лаунчере, PackStore.findSeparator)."""
+    depth, first, i = 0, -1, 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "<":
+            depth += 1
+        elif c == ">" and depth > 0:
+            depth -= 1
+        elif c == "=":
+            if depth == 0:
+                return i
+            if first < 0:
+                first = i
+        i += 1
+    return first
+
+
 def parse(path: str):
     out = []
     with open(path, encoding="utf-8-sig", errors="replace") as fh:
@@ -33,9 +71,21 @@ def parse(path: str):
             line = line.rstrip("\r\n")
             if not line.strip() or line.lstrip().startswith("//"):
                 continue
-            if "=" not in line:
+            if line.startswith('r:"'):
+                # регулярка XUnity -> ключ "r:<шаблон>", агент применяет её как RegExp
+                sep = line.find('"=r:"')
+                if sep < 0 or not line.endswith('"'):
+                    continue
+                pat, rep = line[3:sep], line[sep + 5:-1]
+                if pat and rep:
+                    out.append(("r:" + unescape(pat), unescape(rep)))
                 continue
-            k, v = line.split("=", 1)
+            if line.startswith('sr:"'):
+                continue
+            eq = separator(line)
+            if eq <= 0:
+                continue
+            k, v = unescape(line[:eq]), unescape(line[eq + 1:])
             if not k or not v:
                 continue
             out.append((k, v))
@@ -57,6 +107,8 @@ def main():
             if exact.get(k) != v:
                 exact[k] = v
                 add_e += 1
+            if k.startswith("r:"):
+                continue
             nk = norm(k)
             if not nk or not v:
                 continue

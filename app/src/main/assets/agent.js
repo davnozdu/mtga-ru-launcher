@@ -54,16 +54,23 @@ const CYR = /[\u0400-\u04FF]/;
 const normKey = (s) => s.replace(TAG, ' ').replace(WS, ' ').trim().toLowerCase();
 
 let NM = null;
+// регулярки из пака (строки XUnity r:"шаблон"=r:"замена" хранятся как ключ "r:шаблон")
+const RX = [];
 function buildNormIndex() {
   NM = Object.create(null);
-  let n = 0;
+  let n = 0, bad = 0;
   for (const k in EX) {
     if (!Object.prototype.hasOwnProperty.call(EX, k)) continue;
+    if (k.startsWith('r:')) {
+      try { RX.push([new RegExp(k.slice(2)), String(EX[k])]); } catch (e) { bad++; }
+      continue;
+    }
     const nk = normKey(k);
     if (!nk || NM[nk] !== undefined) continue;
     NM[nk] = EX[k];
     n++;
   }
+  if (RX.length || bad) say('регулярок из пака: ' + RX.length + (bad ? ', не скомпилировалось ' + bad : ''));
   return n;
 }
 
@@ -90,6 +97,11 @@ function translate(src) {
   if (known !== undefined) return known;
   let out = Object.prototype.hasOwnProperty.call(EX, src) ? EX[src] : undefined;
   if (out === undefined) out = NM[normKey(src)];
+  if (out === undefined) {
+    for (let i = 0; i < RX.length; i++) {
+      if (RX[i][0].test(src)) { out = src.replace(RX[i][0], RX[i][1]); break; }
+    }
+  }
   if (out === undefined) {
     for (let i = 0; i < REGEX.length; i++) {
       if (REGEX[i][0].test(src)) { out = src.replace(REGEX[i][0], REGEX[i][1]); break; }
@@ -196,10 +208,25 @@ function start() {
     } catch (e) { /* не критично */ }
   }
 
+  /*
+   * Повторные попытки дорогих поисков (findClass обходит все сборки il2cpp) — не чаще раза
+   * в 2 с и не больше 30 раз: хуки срабатывают тысячи раз в секунду, и неудачный поиск
+   * на каждом выводе текста съедал бы CPU игры.
+   */
+  const tries = Object.create(null);
+  function mayTry(key) {
+    const t = tries[key] || (tries[key] = { n: 0, at: 0 });
+    const now = Date.now();
+    if (t.n >= 30 || now - t.at < 2000) return false;
+    t.n++; t.at = now;
+    return true;
+  }
+
   /* --- имя UnityEngine.Object (нужно только для шрифт-фикса) --- */
   let nameFn = null, nameMi = null;
   function initObjName() {
     if (nameFn) return true;
+    if (!mayTry('objName')) return false;
     const k = findClass('UnityEngine', 'Object');
     if (!k) return false;
     const mi = A.method(k, Memory.allocUtf8String('get_name'), 0);
@@ -265,6 +292,7 @@ function start() {
     if (fontDone.has(key)) return;
 
     if (fallbackFieldOff === null) {
+      if (!mayTry('fontAsset')) return;
       const fk = findClass('TMPro', 'TMP_FontAsset');
       if (!fk) return;
       const lf = A.field(fk, Memory.allocUtf8String('m_FallbackFontAssetTable'));
@@ -278,11 +306,11 @@ function start() {
     if (fallbackFieldOff <= 0) return;
 
     const list = fa.add(fallbackFieldOff).readPointer();
+    // таблица фолбэков — часть ассета шрифта: если её нет или она пустая, смотреть
+    // повторно незачем (раньше здесь на каждом выводе текста шёл managed-вызов get_name)
+    fontDone.add(key);
     if (list.isNull()) return;
-    const faName = objName(fa) || key;
-    if (reorderFallbackList(list, faName, depth)) {
-      fontDone.add(key);
-    }
+    reorderFallbackList(list, objName(fa) || key, depth);
   }
 
   function fixGlobalFallbacks() {
@@ -306,7 +334,7 @@ function start() {
 
   function tryFixFont(self) {
     if (!CFG.fontFix || !self || self.isNull()) return;
-    if (!globalFallbackDone) { try { fixGlobalFallbacks(); } catch (e) { } }
+    if (!globalFallbackDone && mayTry('globalFallback')) { try { fixGlobalFallbacks(); } catch (e) { } }
     if (fontFieldOff === null) {
       const fld = A.field(textKlass, Memory.allocUtf8String('m_fontAsset'));
       fontFieldOff = fld.isNull() ? -1 : A.fieldOff(fld);
