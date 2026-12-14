@@ -19,7 +19,7 @@ public final class Rules {
     public static final String CARD_WIDTH_NOTE = "3 строки по 38 символов";
     /** Ключ пака с этим префиксом — регулярное выражение (r:"…" из XUnity), значение — замена с $1. */
     public static final String REGEX_PREFIX = "r:";
-    private static final java.util.regex.Pattern TAG = java.util.regex.Pattern.compile("<[^>]{1,40}>");
+    private static final java.util.regex.Pattern TAG = java.util.regex.Pattern.compile("<[^<>]{1,120}>");
     private static final java.util.regex.Pattern MANA_PLACEHOLDER = java.util.regex.Pattern.compile("\\{[^}]{1,8}\\}");
 
     /** Видимый на карте текст без rich-text тегов (символы маны считаем за 2 символа). */
@@ -200,7 +200,7 @@ public final class Rules {
             v.reason = "битая кодировка в переводе";
             return v;
         }
-        if (hasLetters(en) && !hasCyrillic(ru)) {
+        if (hasLetters(visible(en)) && !hasCyrillic(ru)) {
             v.reason = "в переводе нет кириллицы";
             return v;
         }
@@ -343,7 +343,7 @@ public final class Rules {
         return false;
     }
 
-    private static boolean hasCyrillic(String s) {
+    public static boolean hasCyrillic(String s) {
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c >= 'А' && c <= 'я') return true;

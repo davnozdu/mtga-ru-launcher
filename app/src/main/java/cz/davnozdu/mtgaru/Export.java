@@ -42,7 +42,7 @@ public class Export {
 
     public static final String ZIP_NAME = "mtga-ru-export.zip";
 
-    private static final Pattern TAG = Pattern.compile("<[^>]{1,40}>");
+    private static final Pattern TAG = Pattern.compile("<[^<>]{1,120}>");
 
     private final Context ctx;
 

@@ -50,7 +50,7 @@ if (!EX) {
   say('словарь: ' + Object.keys(EX).length + ' пар');
 }
 
-const TAG = /<[^>]{1,40}>/g;
+const TAG = /<[^<>]{1,120}>/g;   // значки <sprite=… name=… color=…> бывают длиннее 40
 const WS = /\s+/g;
 const CYR = /[\u0400-\u04FF]/;
 const normKey = (s) => s.replace(TAG, ' ').replace(WS, ' ').trim().toLowerCase();

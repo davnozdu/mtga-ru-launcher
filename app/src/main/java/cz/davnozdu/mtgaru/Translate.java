@@ -497,6 +497,13 @@ public class Translate {
                 continue;
             }
             ru = fitNewlines(en, ru);
+            if (!id.startsWith("text:") && !Rules.hasCyrillic(ru)) {
+                // имя собственное или бренд, модель оставила латиницу — так и показываем, не гоняем заново
+                synchronized (lock) {
+                    keepEnglish.add(id);
+                }
+                continue;
+            }
             if (ru.trim().equals(en.trim())) {
                 // модель не стала переводить (бренд, имя, код) — запоминаем, чтобы не гонять заново
                 synchronized (lock) {
