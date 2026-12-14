@@ -118,13 +118,21 @@ public class Export {
 
     /** id -> английский текст: всё, чего нет в активном переводе. */
     public Map<String, String> missing(PackStore store) throws IOException {
+        return missing(store, false);
+    }
+
+    /**
+     * @param everything true — брать все строки баз, не глядя на текущий перевод
+     *                   (кнопка «перевести всё с нуля»).
+     */
+    public Map<String, String> missing(PackStore store, boolean everything) throws IOException {
         File ui = copyRaw("Raw_ClientLocalization");
         File cards = copyRaw("Raw_CardDatabase");
         if (ui == null && cards == null) {
             throw new IOException("баз игры ещё нет в копии. Модуль получил запрос — повторите сбор через несколько секунд");
         }
 
-        Set<String> known = glossaryKeys(store);
+        Set<String> known = everything ? new HashSet<String>() : glossaryKeys(store);
         Stats st = new Stats();
         Map<String, String> strings = new LinkedHashMap<>();
 

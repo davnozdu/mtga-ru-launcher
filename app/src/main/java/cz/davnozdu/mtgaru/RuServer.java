@@ -224,8 +224,9 @@ public class RuServer {
                 Map<String, String> f = form(body);
                 translate.setScope(f.containsKey("kind_ui"), f.containsKey("kind_names"),
                         f.containsKey("kind_texts"));
+                boolean scratch = "fresh".equals(f.get("scope"));
                 if (!translate.state.running) {
-                    if (!translate.start()) llmNotice = translate.state.error;
+                    if (!translate.start(scratch)) llmNotice = translate.state.error;
                 }
                 redirectTo(s, "/");
             } else if ("POST".equals(method) && "/update_stop".equals(route)) {
@@ -455,7 +456,10 @@ public class RuServer {
         if (ts.running) {
             b.append("<button class=big style='background:#7d2f2f' formaction=/update_stop>Остановить</button>");
         } else {
-            b.append("<button class=big>Обновить перевод одной кнопкой</button>");
+            b.append("<button class=big name=scope value=incremental>Перевести новое</button>");
+            b.append("<button class=big style='background:#333;margin-top:8px' name=scope value=fresh>Перевести всё с нуля</button>");
+            b.append("<div class=muted style='margin-top:6px'>«Перевести новое» — только строки, которых нет в текущем переводе ")
+                    .append("(так делается после обновления игры). «С нуля» — заново весь текст баз, старый перевод не используется.</div>");
         }
         b.append("</form>");
         b.append("<div id=ph class=muted style='margin-top:10px'>").append(esc(ts.phase)).append("</div>");

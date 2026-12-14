@@ -64,6 +64,7 @@ public class Translate {
     public volatile boolean doUi = true;
     public volatile boolean doNames = true;
     public volatile boolean doTexts = true;
+    private volatile boolean fromScratch = false;
 
     public Translate(Context context, PackStore store) {
         this.ctx = context.getApplicationContext();
@@ -117,13 +118,14 @@ public class Translate {
 
     /* --------------------------------------------------------------- запуск */
 
-    public synchronized boolean start() {
+    public synchronized boolean start(boolean scratch) {
         if (state.running) return false;
         if (!llm.configured()) {
             state.error = "не задан провайдер, ключ или модель — откройте «Нейросеть» ниже";
             return false;
         }
         cancel = false;
+        fromScratch = scratch;
         state.running = true;
         state.phase = "подготовка";
         state.done = 0;
@@ -184,9 +186,10 @@ public class Translate {
 
         refreshDbs();
 
+        add(fromScratch ? "режим: всё с нуля" : "режим: только то, чего нет в текущем переводе");
         Map<String, String> missing;
         try {
-            missing = export.missing(store);
+            missing = export.missing(store, fromScratch);
         } catch (IOException e) {
             state.error = e.getMessage();
             add("нет данных: " + e.getMessage());
@@ -194,7 +197,8 @@ public class Translate {
         }
         add("непереведённого: " + missing.size());
 
-        Map<String, String> done = load(progressFile());
+        Map<String, String> done = fromScratch ? new LinkedHashMap<String, String>() : load(progressFile());
+        if (fromScratch) save(progressFile(), done);
 
         List<String> ui = new ArrayList<>();
         List<String> names = new ArrayList<>();
@@ -227,7 +231,7 @@ public class Translate {
         translate(texts, missing, done, BATCH_LONG, "тексты карт");
 
         state.phase = "собираю архив";
-        state.pack = buildPackMerged(done, missing);
+        state.pack = buildPackMerged(done, missing, fromScratch);
         state.phase = state.pack.isEmpty() ? "перевод не собрался" : "готово: перевод обновлён";
         add("готово, активный пак: " + state.pack);
     }
@@ -472,11 +476,11 @@ public class Translate {
     /* --------------------------------------------------------------- пак из перевода */
 
     /** Собирает zip из активного перевода плюс новые пары и делает его активным. */
-    public String buildPackMerged(Map<String, String> done, Map<String, String> english) {
+    public String buildPackMerged(Map<String, String> done, Map<String, String> english, boolean fresh) {
         if (done.isEmpty()) return "";
 
         Map<String, String> pairs = new LinkedHashMap<>();
-        String active = store.active();
+        String active = fresh ? null : store.active();
         if (active != null) {
             try {
                 JSONObject o = new JSONObject(store.activeJson());
@@ -511,7 +515,7 @@ public class Translate {
 
         try {
             byte[] zip = zip(byKind);
-            String name = "ru-" + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(new Date()) + ".zip";
+            String name = (fresh ? "ru-full-" : "ru-") + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(new Date()) + ".zip";
             PackStore.Info info = store.save(name, zip);
             store.setActive(info.slug);
             add("пак " + info.name + " · " + info.pairs + " пар · активен");
