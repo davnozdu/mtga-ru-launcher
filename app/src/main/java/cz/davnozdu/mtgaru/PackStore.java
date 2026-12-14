@@ -71,8 +71,12 @@ public class PackStore {
         if (!dir.mkdirs()) throw new IOException("не удалось создать каталог пака");
 
         JSONObject dict = new JSONObject();
-        for (Map.Entry<String, String> e : pairs.entrySet()) {
-            dict.put(e.getKey(), e.getValue());
+        try {
+            for (Map.Entry<String, String> e : pairs.entrySet()) {
+                dict.put(e.getKey(), e.getValue());
+            }
+        } catch (org.json.JSONException e) {
+            throw new IOException("не удалось сериализовать словарь: " + e.getMessage());
         }
         byte[] json = dict.toString().getBytes(StandardCharsets.UTF_8);
 
@@ -85,7 +89,7 @@ public class PackStore {
             meta.put("pairs", info.pairs);
             meta.put("bytes", info.bytes);
             meta.put("time", info.time);
-        } catch (Exception ignored) {
+        } catch (org.json.JSONException ignored) {
         }
         write(new File(dir, "meta.json"), meta.toString().getBytes(StandardCharsets.UTF_8));
         return info;

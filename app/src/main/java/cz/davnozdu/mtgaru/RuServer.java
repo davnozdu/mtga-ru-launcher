@@ -100,7 +100,9 @@ public class RuServer {
             String[] first = lines[0].split(" ");
             if (first.length < 2) return;
             String method = first[0];
-            String route = first[1].split("\\?")[0];
+            String target = first[1];
+            String route = target.split("\\?")[0];
+            String query = target.indexOf('?') >= 0 ? target.substring(target.indexOf('?') + 1) : "";
 
             Map<String, String> headers = new LinkedHashMap<>();
             for (int i = 1; i < lines.length; i++) {
@@ -122,7 +124,8 @@ public class RuServer {
             byte[] body = readBody(in, (int) Math.min(len, (long) MAX_BODY));
 
             if ("GET".equals(method) && "/".equals(route)) {
-                send(s, 200, "text/html; charset=utf-8", page().getBytes(StandardCharsets.UTF_8));
+                send(s, 200, "text/html; charset=utf-8",
+                        page(false, query.contains("launched=1")).getBytes(StandardCharsets.UTF_8));
             } else if ("GET".equals(method) && "/log".equals(route)) {
                 send(s, 200, "text/plain; charset=utf-8", injector.readLog().getBytes(StandardCharsets.UTF_8));
             } else if ("POST".equals(method) && "/upload".equals(route)) {
@@ -135,7 +138,7 @@ public class RuServer {
                 redirect(s);
             } else if ("POST".equals(method) && "/launch".equals(route)) {
                 injector.launchWithActive(store);
-                redirect(s);
+                redirectTo(s, "/?launched=1");
             } else {
                 send(s, 404, "text/plain; charset=utf-8", "not found".getBytes(StandardCharsets.UTF_8));
             }
@@ -170,57 +173,64 @@ public class RuServer {
             break;
         }
         send(s, 200, "text/html; charset=utf-8",
-                pageWithNotice(message).getBytes(StandardCharsets.UTF_8));
+                page(message, false).getBytes(StandardCharsets.UTF_8));
     }
 
     /* --------------------------------------------------------------- HTML-страница */
 
-    private String page() {
-        return pageWithNotice(null);
-    }
-
-    private String pageWithNotice(String notice) {
+    private String page(String notice, boolean launched) {
         String active = store.active();
         StringBuilder b = new StringBuilder();
         b.append("<!doctype html><html lang=ru><head><meta charset=utf-8>");
         b.append("<meta name=viewport content='width=device-width,initial-scale=1'>");
+        if (launched) b.append("<meta http-equiv=refresh content=4>");
         b.append("<title>MTGA RU</title><style>");
-        b.append("body{background:#111;color:#e8e8e8;font:15px/1.45 -apple-system,Roboto,sans-serif;margin:0;padding:18px}");
-        b.append("h1{font-size:19px;margin:0 0 4px}h2{font-size:15px;margin:22px 0 8px;color:#9fd}");
+        b.append("body{background:#101010;color:#e8e8e8;font:15px/1.45 -apple-system,Roboto,sans-serif;margin:0;padding:18px}");
+        b.append("h1{font-size:19px;margin:0 0 4px}h2{font-size:15px;margin:24px 0 8px;color:#9fd}");
         b.append(".muted{color:#888;font-size:13px}.card{background:#1b1b1b;border:1px solid #2a2a2a;border-radius:10px;padding:12px;margin:10px 0}");
         b.append("button,input[type=file]{font:inherit}");
         b.append("button{background:#2f7d4f;color:#fff;border:0;border-radius:8px;padding:9px 14px;margin:4px 4px 0 0}");
+        b.append("button.big{display:block;width:100%;padding:18px;font-size:17px;font-weight:600;border-radius:12px;margin:6px 0 0}");
         b.append("button.gray{background:#333}button.red{background:#7d2f2f}");
-        b.append("pre{background:#0b0b0b;border:1px solid #2a2a2a;border-radius:8px;padding:10px;white-space:pre-wrap;font-size:12px;max-height:300px;overflow:auto}");
+        b.append("pre{background:#0b0b0b;border:1px solid #2a2a2a;border-radius:8px;padding:10px;white-space:pre-wrap;font-size:12px;max-height:320px;overflow:auto}");
         b.append("table{width:100%;border-collapse:collapse}td{padding:6px 4px;border-bottom:1px solid #242424;vertical-align:top}");
         b.append(".ok{color:#7ec97e}.warn{color:#e0b050}");
         b.append("</style></head><body>");
 
-        b.append("<h1>MTG Arena — русский оверлей</h1>");
-        b.append("<div class=muted>Патчится в памяти. Файлы игры не изменяются, язык клиента остаётся en-US.</div>");
+        b.append("<h1>MTG Arena — русский перевод</h1>");
+        b.append("<div class=muted>Патчи накладываются в памяти. Файлы игры не изменяются, язык клиента остаётся en-US.</div>");
 
+        /* --- главное: одна кнопка --- */
+        PackStore.Info act = active == null ? null : store.info(active);
+        b.append("<div class=card>");
+        if (act == null) {
+            b.append("<b>Перевод не выбран.</b><div class=muted>Загрузите архив ниже — это делается один раз.</div>");
+            b.append("<form method=post action=/launch><button class=big style='background:#333' disabled>Запустить игру</button></form>");
+        } else {
+            b.append("<div class=muted style='margin-bottom:6px'>Активный перевод: <b>")
+                    .append(esc(act.name)).append("</b> · ").append(act.pairs).append(" пар</div>");
+            b.append("<form method=post action=/launch><button class=big>Запустить игру с переводом</button></form>");
+            b.append("<div class=muted style='margin-top:8px'>Лаунчер запустит MTG Arena и подключит агент. Сам по себе он ничего не держит в фоне: закрыли приложение — процесс завершён.</div>");
+        }
+        b.append("</div>");
+
+        if (launched) {
+            b.append("<div class='card ok'>Игра запущена. Агент подключается к процессу — лог ниже обновляется автоматически.</div>");
+        }
         if (notice != null) {
             b.append("<div class='card ok'>").append(esc(notice)).append("</div>");
         }
 
-        b.append("<h2>Перевод</h2>");
-        PackStore.Info act = active == null ? null : store.info(active);
-        if (act == null) {
-            b.append("<div class=card>Активный перевод не выбран. Загрузите архив ниже.</div>");
-        } else {
-            b.append("<div class=card>Активный: <b>").append(esc(act.name)).append("</b><br>");
-            b.append("<span class=muted>").append(act.pairs).append(" пар · ")
-                    .append(act.kbytes()).append(" КБ · ").append(dateStr(act.time)).append("</span></div>");
-        }
-
+        /* --- загрузка перевода --- */
+        b.append("<h2>Загрузить перевод</h2>");
         b.append("<form method=post action=/upload enctype=multipart/form-data>");
         b.append("<div class=card><input type=file name=pack accept='.zip,.txt,text/plain'>");
-        b.append("<div class=muted style='margin:8px 0'>zip с Text/*.txt или один .txt в формате «английский=русский»</div>");
-        b.append("<button>Загрузить перевод</button></div></form>");
+        b.append("<div class=muted style='margin:8px 0'>zip с <code>Text/*.txt</code> или один <code>.txt</code> в формате «английский=русский»</div>");
+        b.append("<button>Загрузить</button></div></form>");
 
         List<PackStore.Info> packs = store.list();
         if (!packs.isEmpty()) {
-            b.append("<h2>Загруженные паки</h2><div class=card><table>");
+            b.append("<h2>Переводы на устройстве</h2><div class=card><table>");
             for (int i = 0; i < packs.size(); i++) {
                 PackStore.Info p = packs.get(i);
                 boolean isActive = act != null && act.slug.equals(p.slug);
@@ -241,15 +251,10 @@ public class RuServer {
             b.append("</table></div>");
         }
 
-        b.append("<h2>Запуск</h2>");
-        b.append("<div class=card>Игра запустится, затем агент подключится к её процессу. ");
-        b.append("Первый запуск может занять пару секунд дольше обычного.");
-        b.append("<form method=post action=/launch style='margin-top:10px'><button>Запустить MTG Arena с переводом</button></form></div>");
-
+        /* --- лог --- */
         b.append("<h2>Лог агента</h2><pre>").append(esc(injector.readLog())).append("</pre>");
-
-        b.append("<div class=muted style='margin-top:18px'>Требуется root (KernelSU): инъекция в чужой процесс иначе невозможна. ");
-        b.append("Разрешение выдаётся один раз.</div>");
+        b.append("<div class=muted>Требуется root (KernelSU): инъекция в чужой процесс иначе невозможна. ")
+                .append("Разрешение выдаётся один раз и дальше не спрашивается.</div>");
         b.append("</body></html>");
         return b.toString();
     }
@@ -309,8 +314,13 @@ public class RuServer {
     }
 
     private static void redirect(Socket s) throws IOException {
+        redirectTo(s, "/");
+    }
+
+    private static void redirectTo(Socket s, String location) throws IOException {
         OutputStream out = s.getOutputStream();
-        String head = "HTTP/1.1 303 See Other\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        String head = "HTTP/1.1 303 See Other\r\nLocation: " + location
+                + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         out.write(head.getBytes(StandardCharsets.ISO_8859_1));
         out.flush();
     }
