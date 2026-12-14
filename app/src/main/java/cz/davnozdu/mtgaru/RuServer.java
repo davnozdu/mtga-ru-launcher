@@ -399,12 +399,22 @@ public class RuServer {
         b.append("<title>MTGA RU</title><style>");
         b.append("*{box-sizing:border-box}");
         b.append("body{background:#101010;color:#e8e8e8;font:15px/1.45 -apple-system,Roboto,sans-serif;margin:0;padding:16px;max-width:820px;margin:0 auto;overflow-wrap:anywhere}");
-        b.append("h1{font-size:19px;margin:0 0 4px}h2{font-size:15px;margin:24px 0 8px;color:#9fd}");
-        b.append(".muted{color:#888;font-size:13px}.card{background:#1b1b1b;border:1px solid #2a2a2a;border-radius:10px;padding:12px;margin:10px 0}");
+        b.append("h1{font-size:19px;margin:0 0 4px}h2{font-size:15px;margin:24px 0 8px;color:#cfeee0}");
+        b.append(".muted{color:#8d8d8d;font-size:13px}");
         b.append("button,input[type=file]{font:inherit}");
-        b.append("button{background:#2f7d4f;color:#fff;border:0;border-radius:8px;padding:9px 14px;margin:4px 4px 0 0}");
-        b.append("button.big{display:block;width:100%;padding:18px;font-size:17px;font-weight:600;border-radius:12px;margin:6px 0 0}");
-        b.append("button.gray{background:#333}button.red{background:#7d2f2f}");
+        b.append("button{background:linear-gradient(180deg,#3aa76d,#2b7d4f);color:#fff;border:0;border-radius:12px;"
+                + "padding:12px 18px;font:600 15px/1.15 -apple-system,Roboto,sans-serif;letter-spacing:.2px;cursor:pointer;"
+                + "box-shadow:0 2px 0 #1d5a38,0 6px 16px rgba(0,0,0,.35);transition:transform .07s ease,box-shadow .07s ease,filter .12s}");
+        b.append("button:hover{filter:brightness(1.06)}");
+        b.append("button:active{transform:translateY(2px);box-shadow:0 0 0 #1d5a38,0 2px 8px rgba(0,0,0,.3)}");
+        b.append("button.big{display:block;width:100%;padding:19px;font-size:17px;border-radius:16px;margin:6px 0 0}");
+        b.append("button.gray{background:linear-gradient(180deg,#3d3d3d,#2b2b2b);box-shadow:0 2px 0 #1a1a1a,0 6px 16px rgba(0,0,0,.3)}");
+        b.append("button.red{background:linear-gradient(180deg,#c04a4a,#8f2f2f);box-shadow:0 2px 0 #5e1d1d,0 6px 16px rgba(0,0,0,.3)}");
+        b.append("button:disabled{filter:grayscale(.7) brightness(.7);box-shadow:none;cursor:default}");
+        b.append(".card{background:linear-gradient(180deg,#1e1e1e,#181818);border:1px solid #2c2c2c;border-radius:14px;"
+                + "padding:14px;margin:12px 0;box-shadow:0 1px 0 rgba(255,255,255,.04) inset,0 8px 20px rgba(0,0,0,.25)}");
+        b.append("h2{display:flex;align-items:center;gap:8px}h2:before{content:'';width:4px;height:16px;border-radius:2px;"
+                + "background:linear-gradient(180deg,#3aa76d,#2b7d4f)}");
         b.append("pre{background:#0b0b0b;border:1px solid #2a2a2a;border-radius:8px;padding:10px;white-space:pre-wrap;font-size:12px;max-height:320px;overflow:auto}");
         b.append("table{width:100%;border-collapse:collapse;table-layout:fixed}td{padding:6px 4px;border-bottom:1px solid #242424;vertical-align:top;word-break:break-word}");
         b.append(".ok{color:#7ec97e}.warn{color:#e0b050}");
@@ -432,7 +442,7 @@ public class RuServer {
         } else {
             b.append("<div class=muted style='margin-bottom:6px'>Активный перевод: <b>")
                     .append(esc(act.name)).append("</b> · ").append(act.pairs).append(" пар</div>");
-            b.append("<form method=post action=/launch><button class=big>Запустить игру с переводом</button></form>");
+            b.append("<form method=post action=/launch><button class=big>▶ Запустить игру с переводом</button></form>");
             b.append("<div class=muted style='margin-top:8px'>Если MTG Arena уже запущена с этим же переводом — лаунчер просто откроет её, ничего не убивая. Если без перевода или перевод обновился — остановит и запустит заново. В фоне он ничего не держит: закрыли приложение — процесс завершён.</div>");
         }
         b.append("</div>");
@@ -456,8 +466,8 @@ public class RuServer {
         if (ts.running) {
             b.append("<button class=big style='background:#7d2f2f' formaction=/update_stop>Остановить</button>");
         } else {
-            b.append("<button class=big name=scope value=incremental>Перевести новое</button>");
-            b.append("<button class=big style='background:#333;margin-top:8px' name=scope value=fresh>Перевести всё с нуля</button>");
+            b.append("<button class=big name=scope value=incremental>⇩ Перевести новое</button>");
+            b.append("<button class=big style='background:linear-gradient(180deg,#3d3d3d,#2b2b2b);margin-top:8px' name=scope value=fresh>↻ Перевести всё с нуля</button>");
             b.append("<div class=muted style='margin-top:6px'>«Перевести новое» — только строки, которых нет в текущем переводе ")
                     .append("(так делается после обновления игры). «С нуля» — заново весь текст баз, старый перевод не используется.</div>");
         }
