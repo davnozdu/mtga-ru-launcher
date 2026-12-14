@@ -4,37 +4,26 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 
-import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.Locale;
 
 /**
- * Запуск игры и подключение агента.
- *
- * Словарь не попадает в файловую систему игры: он сериализуется в run.js на стороне
- * лаунчера, а frida-inject (root) отдаёт текст скрипта внутрь процесса игры.
- * Поэтому игра не видит ни одного нашего файла в своих каталогах.
+ * Запуск игры. Приложению root не нужен: оно собирает run.js (словарь + агент)
+ * во внешний каталог, а подключает его модуль KernelSU при старте игры.
  */
 public class Injector {
 
-    private static final int LOG_LIMIT = 12000;
-
     private final Context ctx;
+    private final Module module;
 
     public Injector(Context context) {
         this.ctx = context.getApplicationContext();
+        this.module = new Module(this.ctx);
     }
-
-    /* ------------------------------------------------------------------ публичное */
 
     public String launchWithActive(PackStore store) {
         String slug = store.active();
@@ -54,7 +43,7 @@ public class Injector {
             return "В APK нет агента (assets/agent.js): " + e.getMessage();
         }
 
-        File runJs = new File(ctx.getCacheDir(), "run.js");
+        File runJs = new File(module.ext(), "run.js");
         try {
             FileOutputStream out = new FileOutputStream(runJs);
             out.write(("var __RU_DICT__ = ").getBytes(StandardCharsets.UTF_8));
@@ -67,117 +56,34 @@ public class Injector {
             return "Не удалось собрать run.js: " + e.getMessage();
         }
 
-        if (ctx.getPackageManager().getLaunchIntentForPackage(RuServer.GAME) == null) {
-            return "MTG Arena (com.wizards.mtga) не установлена";
+        PackageManager pm = ctx.getPackageManager();
+        Intent i = pm.getLaunchIntentForPackage(RuServer.GAME);
+        if (i == null) return "MTG Arena (com.wizards.mtga) не установлена";
+
+        if (isGameRunning()) {
+            return "Игра уже запущена. Если перевод не подключился — закройте её полностью "
+                    + "и нажмите кнопку снова (модуль подключает перевод только при старте процесса).";
         }
 
-        final String js = runJs.getAbsolutePath();
-        Thread t = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                runInjector(js);
-            }
-        });
-        t.setDaemon(true);
-        t.start();
-
-        return "Перезапускаю игру с переводом";
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(i);
+        return "Игра запускается. Перевод подключит модуль KernelSU сразу после старта процесса.";
     }
 
     public String readLog() {
-        File f = new File(ctx.getCacheDir(), "last.log");
-        if (!f.exists()) return "(лог пуст)";
-        try {
-            FileInputStream in = new FileInputStream(f);
-            ByteArrayOutputStream b = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-            in.close();
-            String s = new String(b.toByteArray(), StandardCharsets.UTF_8);
-            return s.length() > LOG_LIMIT ? s.substring(s.length() - LOG_LIMIT) : s;
-        } catch (IOException e) {
-            return "ошибка чтения лога: " + e.getMessage();
-        }
+        return module.log();
     }
 
-    /* ------------------------------------------------------------------ внутреннее */
-
-
-
-    private void runInjector(String jsPath) {
-        String inj = ctx.getApplicationInfo().nativeLibraryDir + "/libfridainject.so";
-        File injFile = new File(inj);
-        appendLog("\n=== " + new SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US).format(new Date()) + " ===");
-        appendLog("инжектор: " + inj + (injFile.exists() ? " (есть)" : " (НЕТ!)"));
-
-        String state = new File(ctx.getCacheDir(), "last_inject").getAbsolutePath();
-        String script =
-                "#!/system/bin/sh\n" +
-                "GAME=" + RuServer.GAME + "\n" +
-                "INJ=" + quote(inj) + "\n" +
-                "JS=" + quote(jsPath) + "\n" +
-                "STATE=" + quote(state) + "\n" +
-                "JS_MT=$(stat -c %Y \"$JS\" 2>/dev/null)\n" +
-                "patched() {\n" +
-                "  for t in /proc/$1/task/*/comm; do\n" +
-                "    n=$(cat \"$t\" 2>/dev/null)\n" +
-                "    case \"$n\" in gum-js-loop|pool-frida) return 0;; esac\n" +
-                "  done\n" +
-                "  return 1\n" +
-                "}\n" +
-                "PID=$(pidof $GAME | awk '{print $1}')\n" +
-                "PREV_PID=''; PREV_MT=''\n" +
-                "if [ -f \"$STATE\" ]; then read PREV_PID PREV_MT < \"$STATE\"; fi\n" +
-                "if [ -n \"$PID\" ]; then\n" +
-                "  if [ \"$PID\" = \"$PREV_PID\" ] && [ \"$JS_MT\" = \"$PREV_MT\" ]; then\n" +
-                "    echo 'игра уже запущена с этим переводом — просто открываю'\n" +
-                "    monkey -p $GAME -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1\n" +
-                "    exit 0; fi\n" +
-                "  if patched $PID && [ \"$JS_MT\" = \"$PREV_MT\" ]; then\n" +
-                "    echo 'игра уже с переводом — открываю'\n" +
-                "    monkey -p $GAME -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1\n" +
-                "    echo \"$PID $JS_MT\" > \"$STATE\"\n" +
-                "    exit 0; fi\n" +
-                "  echo 'игра запущена без нужного перевода — останавливаю'\n" +
-                "  am force-stop $GAME\n" +
-                "  i=0\n" +
-                "  while pidof $GAME >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done\n" +
-                "fi\n" +
-                "echo 'запускаю MTG Arena'\n" +
-                "monkey -p $GAME -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1\n" +
-                "i=0\n" +
-                "while [ $i -lt 120 ]; do\n" +
-                "  pidof $GAME >/dev/null 2>&1 && break\n" +
-                "  sleep 1; i=$((i+1))\n" +
-                "done\n" +
-                "if ! pidof $GAME >/dev/null 2>&1; then echo 'процесс игры не появился за 120 с'; exit 3; fi\n" +
-                "PID=$(pidof $GAME | awk '{print $1}')\n" +
-                "echo \"pid=$PID\"\n" +
-                "i=0\n" +
-                "while [ $i -lt 90 ]; do\n" +
-                "  grep -q libil2cpp.so /proc/$PID/maps 2>/dev/null && break\n" +
-                "  sleep 1; i=$((i+1))\n" +
-                "done\n" +
-                "echo 'libil2cpp загружен, подключаюсь'\n" +
-                "$INJ -p $PID -s \"$JS\" -e\n" +
-                "code=$?\n" +
-                "echo \"[инжектор завершился: $code]\"\n" +
-                "if [ $code -eq 0 ]; then echo \"$PID $JS_MT\" > \"$STATE\"; fi\n";
-
-        Shell.Result res = Shell.run(ctx.getCacheDir(), script);
-        appendLog(res.output);
-        appendLog("[su " + res.path + " exit " + res.code + "]");
-    }
-
-    private void appendLog(String text) {
+    private boolean isGameRunning() {
         try {
-            File f = new File(ctx.getCacheDir(), "last.log");
-            FileOutputStream o = new FileOutputStream(f, true);
-            o.write((text.endsWith("\n") ? text : text + "\n").getBytes(StandardCharsets.UTF_8));
-            o.flush();
-            o.close();
-        } catch (IOException ignored) {
+            Process p = new ProcessBuilder("/system/bin/sh", "-c", "pidof " + RuServer.GAME).start();
+            java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
+            String line = r.readLine();
+            p.waitFor();
+            return line != null && line.trim().length() > 0;
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -189,9 +95,5 @@ public class Injector {
         while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
         in.close();
         return new String(b.toByteArray(), StandardCharsets.UTF_8);
-    }
-
-    private static String quote(String s) {
-        return "'" + s.replace("'", "'\\''") + "'";
     }
 }

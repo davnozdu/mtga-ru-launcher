@@ -60,7 +60,7 @@ public class Export {
         File ui = copyRaw("Raw_ClientLocalization");
         File cards = copyRaw("Raw_CardDatabase");
         if (ui == null && cards == null) {
-            throw new IOException("не нашёл базы игры в " + RAW + " (нужен root)");
+            throw new IOException("баз игры ещё нет в копии. Модуль получил запрос — повторите сбор через несколько секунд");
         }
 
         Set<String> known = glossaryKeys(store);
@@ -234,17 +234,17 @@ public class Export {
     /** Находит свежий Raw_*-файл в каталоге игры и копирует его в кэш приложения через su. */
 
 
+    /**
+     * Базы игры читает модуль (у приложения нет доступа к чужому Android/data).
+     * Он кладёт копии в наш внешний каталог db/, здесь мы их просто берём.
+     * Если копий ещё нет — просим модуль и говорим пользователю повторить.
+     */
     private File copyRaw(String prefix) {
-        File cache = new File(ctx.getCacheDir(), "db");
-        cache.mkdirs();
-        File dst = new File(cache, prefix + ".mtga");
-        String script =
-                "SRC=$(ls -t " + RAW + "/" + prefix + "*.mtga 2>/dev/null | head -1)\n" +
-                "[ -n \"$SRC\" ] || exit 9\n" +
-                "cp \"$SRC\" '" + dst.getAbsolutePath() + "'\n" +
-                "chmod 644 '" + dst.getAbsolutePath() + "'\n";
-        Shell.run(ctx.getCacheDir(), script);
-        return dst.exists() ? dst : null;
+        Module module = new Module(ctx);
+        File copy = new File(module.dbDir(), prefix + ".mtga");
+        if (copy.exists() && copy.length() > 1024) return copy;
+        module.requestDbs();
+        return null;
     }
 
     /* ------------------------------------------------------------------ инструкция */

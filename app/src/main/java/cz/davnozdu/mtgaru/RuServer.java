@@ -31,7 +31,7 @@ public class RuServer {
     private final Context ctx;
     private final PackStore store;
     private final Injector injector;
-    private final AutoPatch autoPatch;
+    private final Module module;
     private final Export export;
 
     private ServerSocket socket;
@@ -45,15 +45,15 @@ public class RuServer {
         this.ctx = context.getApplicationContext();
         this.store = new PackStore(this.ctx);
         this.injector = new Injector(this.ctx);
-        this.autoPatch = new AutoPatch(this.ctx);
+        this.module = new Module(this.ctx);
         this.export = new Export(this.ctx);
     }
 
-    /** Статус автоподхвата с кэшем на 3 с, чтобы не дёргать root на каждый рендер. */
-    private String autoPatchStatus() {
+    /** Статус модуля с кэшем на 2 с (файл читается с диска). */
+    private String moduleStatus() {
         long now = System.currentTimeMillis();
-        if (cachedStatus == null || now - cachedStatusAt > 3000) {
-            cachedStatus = autoPatch.status();
+        if (cachedStatus == null || now - cachedStatusAt > 2000) {
+            cachedStatus = module.status();
             cachedStatusAt = now;
         }
         return cachedStatus;
@@ -152,14 +152,20 @@ public class RuServer {
                 store.setActive(form(body).get("name"));
                 autoPatch.refreshIfEnabled(store);
                 redirect(s);
-            } else if ("POST".equals(method) && "/autopatch_on".equals(route)) {
-                autoPatch.enable(store);
-                cachedStatus = null;
-                redirectTo(s, "/?auto=1");
-            } else if ("POST".equals(method) && "/autopatch_off".equals(route)) {
-                autoPatch.disable();
-                cachedStatus = null;
-                redirectTo(s, "/?auto=1");
+            } else if ("POST".equals(method) && "/module".equals(route)) {
+                String msg;
+                try {
+                    File z = module.buildZip();
+                    msg = "модуль собран: " + z.getAbsolutePath();
+                } catch (Exception e) {
+                    msg = "ошибка сборки модуля: " + e.getMessage();
+                }
+                exportNotice = msg;
+                redirectTo(s, "/?exported=1");
+            } else if ("GET".equals(method) && "/module.zip".equals(route)) {
+                File z = new File(module.ext(), Module.ZIP);
+                if (z.exists()) send(s, 200, "application/zip", readAll(z));
+                else send(s, 404, "text/plain; charset=utf-8", "нет файла".getBytes(StandardCharsets.UTF_8));
             } else if ("POST".equals(method) && "/export".equals(route)) {
                 String msg;
                 try {
@@ -209,7 +215,6 @@ public class RuServer {
             try {
                 PackStore.Info info = store.save(p.filename, p.data);
                 store.setActive(info.slug);
-                autoPatch.refreshIfEnabled(store);
                 cachedStatus = null;
                 message = "загружено: " + info.name + " (" + info.pairs + " пар)";
             } catch (Exception e) {
@@ -259,21 +264,16 @@ public class RuServer {
         }
         b.append("</div>");
 
-        /* --- автоподхват запуска --- */
-        String ap = autoPatchStatus();
-        b.append("<h2>Автоподхват запуска</h2><div class=card>");
-        if ("ON".equals(ap)) {
-            b.append("<b class=ok>Включён.</b> Игру можно запускать с рабочего стола — перевод подключится сам.");
-            b.append("<div class=muted style='margin-top:6px'>Watcher ждёт событие запуска игры на потоке logcat: пока игру не запускают, он просто спит и батарею не тратит.</div>");
-            b.append("<form method=post action=/autopatch_off><button class=gray>Выключить</button></form>");
-        } else {
-            b.append("<b>Выключен.</b> Игра запускается только кнопкой выше.");
-            if (!"OFF".equals(ap)) {
-                b.append("<div class=muted>root: ").append(esc(ap)).append("</div>");
-            }
-            b.append("<form method=post action=/autopatch_on><button>Включить автоподхват</button></form>");
-            b.append("<div class=muted style='margin-top:6px'>Ставит KernelSU-модуль: он засыпает на потоке logcat и просыпается только на запуск MTG Arena.</div>");
-        }
+        /* --- модуль KernelSU --- */
+        String ms = moduleStatus();
+        b.append("<h2>Модуль KernelSU</h2><div class=card>");
+        boolean ok = !"не установлен".equals(ms);
+        b.append(ok ? "<b class=ok>Модуль установлен:</b> " + esc(ms)
+                    : "<b>Модуль не установлен.</b> Без него перевод не подключится: root есть только у модуля, приложение ничего не запрашивает.");
+        b.append("<div class=muted style='margin:8px 0'>Установка один раз: KernelSU Manager → Модули → Установить из файла → ");
+        b.append("выбрать <code>").append(esc(module.ext().getAbsolutePath() + "/" + Module.ZIP)).append("</code>, затем перезагрузка.</div>");
+        b.append("<form method=post action=/module style='display:inline'><button>Собрать файл модуля</button></form> ");
+        if (ok) b.append("<a href='/module.zip' style='color:#7ec97e'>скачать zip</a>");
         b.append("</div>");
 
         if (launched) {
