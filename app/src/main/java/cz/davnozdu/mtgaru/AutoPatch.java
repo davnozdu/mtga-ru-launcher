@@ -112,6 +112,17 @@ public class AutoPatch {
 
     /* ------------------------------------------------------------------ */
 
+
+    /** su в приложении не виден через PATH — нужен абсолютный путь. */
+    private static String su() {
+        String[] candidates = {"/system/bin/su", "/system/xbin/su", "/data/adb/ksu/bin/su", "/sbin/su"};
+        for (int i = 0; i < candidates.length; i++) {
+            java.io.File f = new java.io.File(candidates[i]);
+            if (f.exists() && f.canExecute()) return candidates[i];
+        }
+        return "su";
+    }
+
     private String runRoot(String script) {
         File sh = new File(ctx.getCacheDir(), "root.sh");
         try {
@@ -120,7 +131,7 @@ public class AutoPatch {
             return "ошибка записи скрипта: " + e.getMessage();
         }
         try {
-            ProcessBuilder pb = new ProcessBuilder("su", "-c", "/system/bin/sh " + sh.getAbsolutePath());
+            ProcessBuilder pb = new ProcessBuilder(su(), "-c", "/system/bin/sh " + sh.getAbsolutePath());
             pb.redirectErrorStream(true);
             Process p = pb.start();
             BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));

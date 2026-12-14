@@ -103,6 +103,17 @@ public class Injector {
 
     /* ------------------------------------------------------------------ внутреннее */
 
+
+    /** su в приложении не виден через PATH — нужен абсолютный путь. */
+    private static String su() {
+        String[] candidates = {"/system/bin/su", "/system/xbin/su", "/data/adb/ksu/bin/su", "/sbin/su"};
+        for (int i = 0; i < candidates.length; i++) {
+            java.io.File f = new java.io.File(candidates[i]);
+            if (f.exists() && f.canExecute()) return candidates[i];
+        }
+        return "su";
+    }
+
     private void runInjector(String jsPath) {
         String inj = ctx.getApplicationInfo().nativeLibraryDir + "/libfridainject.so";
         File injFile = new File(inj);
@@ -177,7 +188,7 @@ public class Injector {
         String cmd = "/system/bin/sh " + quote(shFile.getAbsolutePath());
         Process p = null;
         try {
-            ProcessBuilder pb = new ProcessBuilder("su", "-c", cmd);
+            ProcessBuilder pb = new ProcessBuilder(su(), "-c", cmd);
             pb.redirectErrorStream(true);
             p = pb.start();
         } catch (IOException e) {
