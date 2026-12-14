@@ -583,7 +583,7 @@ public class Translate {
             for (Map.Entry<String, String> e : m.entrySet()) {
                 String k = e.getKey().replace('\n', ' ');
                 String v = e.getValue().replace('\n', ' ');
-                if (k.indexOf('=') >= 0) continue;
+                if (k.indexOf('=') >= 0 || v.indexOf('=') >= 0) continue;   // .=txt неразбираем
                 b.append(k).append('=').append(v).append('\n');
             }
             zos.putNextEntry(new ZipEntry("Text/" + names[i]));

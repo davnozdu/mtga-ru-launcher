@@ -95,10 +95,6 @@ public final class Rules {
             v.reason = "перевод строки внутри значения";
             return v;
         }
-        if (ru.indexOf('=') >= 0) {
-            v.reason = "знак = внутри значения ломает формат";
-            return v;
-        }
         if (ru.trim().equals(en.trim())) {
             v.reason = "перевод совпадает с оригиналом";
             return v;
