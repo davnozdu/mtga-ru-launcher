@@ -128,7 +128,7 @@ public class Translate {
                     }
                 }
                 try {
-                    run();
+                    Translate.this.run();   // именно внешний метод, не Runnable.run()
                 } catch (Throwable e) {
                     state.error = e.getClass().getSimpleName() + ": " + e.getMessage();
                     add("ошибка: " + state.error);
