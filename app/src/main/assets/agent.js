@@ -26,6 +26,8 @@ const CFG = {
   maxRoots: 2048,     // сколько созданных строк держим от GC
   cacheSize: 40000,
   fontFix: true,      // ставим фирменный RU-фолбэк вперёд: без этого кириллица берётся из JP-шрифта и выглядит растянутой
+  fit: true,          // режим умещения: русский длиннее английского — поле может уменьшить шрифт
+  fitMinScale: 0.7,   // но не мельче 70% от исходного размера
   verbose: false,
   waitMs: 40000,      // сколько ждать загрузки il2cpp и классов
 };
@@ -344,6 +346,51 @@ function start() {
     if (!fa.isNull()) fixFontAsset(fa, 0);
   }
 
+  /*
+   * --- режим умещения ---
+   * Русский текст длиннее английского, а рамки (текст карты, кнопки) рассчитаны на английский.
+   * Если перевод длиннее оригинала, включаем у этого поля автоподгонку TMP: шрифт остаётся
+   * прежним, пока текст влезает, и уменьшается (не мельче fitMinScale), только когда не влезает.
+   * Пишем поля напрямую: мы внутри set_text, он сам пометит текст на перерисовку.
+   */
+  let fitOff = null;
+  function initFit() {
+    if (fitOff !== null) return fitOff !== false;
+    const off = (n) => {
+      const f = A.field(textKlass, Memory.allocUtf8String(n));
+      return f.isNull() ? -1 : A.fieldOff(f);
+    };
+    const o = {
+      auto: off('m_enableAutoSizing'), base: off('m_fontSizeBase'), size: off('m_fontSize'),
+      min: off('m_fontSizeMin'), max: off('m_fontSizeMax'),
+    };
+    if (o.auto <= 0 || o.min <= 0 || o.max <= 0 || (o.base <= 0 && o.size <= 0)) {
+      fitOff = false;
+      say('режим умещения: нет полей автоподгонки TMP, выключаю');
+      return false;
+    }
+    fitOff = o;
+    say('режим умещения: вкл (шрифт не мельче ' + Math.round(CFG.fitMinScale * 100) + '%)');
+    return true;
+  }
+  function fitText(self) {
+    if (!self || self.isNull() || !initFit()) return;
+    const o = fitOff;
+    if (self.add(o.auto).readU8() !== 0) {
+      // автоподгонка уже есть: только разрешаем уменьшать сильнее, если её минимум выше нашего
+      const max = self.add(o.max).readFloat();
+      const want = max * CFG.fitMinScale;
+      if (max > 0 && max < 500 && self.add(o.min).readFloat() > want) self.add(o.min).writeFloat(want);
+      return;
+    }
+    let base = o.base > 0 ? self.add(o.base).readFloat() : 0;
+    if (!(base > 0) && o.size > 0) base = self.add(o.size).readFloat();
+    if (!(base > 0) || base > 500) return;
+    self.add(o.max).writeFloat(base);
+    self.add(o.min).writeFloat(base * CFG.fitMinScale);
+    self.add(o.auto).writeU8(1);
+  }
+
   /* --- хук сеттеров TMP_Text --- */
   const IL2CPP_TYPE_STRING = 0x0e;
   const installed = [];
@@ -368,6 +415,7 @@ function start() {
           if (fresh.isNull()) return;
           rootString(fresh);
           args[1] = fresh;
+          if (CFG.fit && ru.length > src.length) { try { fitText(self); } catch (e) { } }
           if (CFG.verbose) say('"' + src.slice(0, 40) + '" -> "' + ru.slice(0, 40) + '"');
         } catch (e) {
           if (CFG.verbose) say('ошибка хука: ' + e.message);
@@ -413,6 +461,7 @@ function start() {
   say('ИТОГ: ' + (installed.length ? 'работают ' + installed.join(', ')
                                    : 'ни один хук не установлен') +
       '; словарь ' + Object.keys(EX).length +
+      '; умещение ' + (CFG.fit ? 'вкл' : 'выкл') +
       '; шрифт-фикс ' + (CFG.fontFix ? 'вкл' : 'выкл'));
 }
 

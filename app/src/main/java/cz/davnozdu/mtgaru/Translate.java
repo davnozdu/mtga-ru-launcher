@@ -515,17 +515,31 @@ public class Translate {
                 }
                 continue;
             }
+            if (!Rules.fitsIdeal(id, en, ru)) {
+                // влезет только с уменьшенным шрифтом — сначала просим сократить
+                repair.add(id);
+                pending.put(id, ru);
+                continue;
+            }
             accepted.put(id, ru);
         }
         if (!repair.isEmpty() && !cancel) {
             accepted.putAll(shorten(repair, pending, missing));
         }
+        int squeezed = 0;
         for (String id : pending.keySet()) {
-            if (!accepted.containsKey(id)) {
+            if (accepted.containsKey(id)) continue;
+            String ru = pending.get(id);
+            if (Rules.check(id, missing.get(id), ru).ok) {
+                // сократить не вышло, но в рамку войдёт с уменьшенным шрифтом — берём
+                accepted.put(id, ru);
+                squeezed++;
+            } else {
                 batchFailed++;
                 add(label + ": не удалось уложить в рамку, пропущено: " + cut(missing.get(id)));
             }
         }
+        if (squeezed > 0) add(label + ": принято с уменьшением шрифта: " + squeezed);
         synchronized (lock) {
             state.failed += batchFailed;
             for (Map.Entry<String, String> e : accepted.entrySet()) {
@@ -578,14 +592,43 @@ public class Translate {
         return Rules.fitsFrame(id, en, ru);
     }
 
-    /** Второй проход для строк, не влезших в рамку: просим сократить под budget. */
+    private static final String SHORTEN_TASK =
+            "Эти переводы не помещаются в рамку карты MTG Arena. Перепиши каждый не длиннее max видимых\n"
+          + "символов (теги <…> не считаются, символ маны {…} — за 2) и не больше max_lines строк по 38 символов.\n"
+          + "Смысл и все условия правила сохраняй полностью, разметку и плейсхолдеры — дословно. Как сжимать:\n"
+          + "  — короткие обороты правил MTG: «Когда …», «ваши существа», «выходит», «покидает поле»,\n"
+          + "    «до конца хода», «возьмите карту», «наносит N урона», «фишку», «жетон +1/+1»;\n"
+          + "  — «целевое существо под вашим контролем» → «целевое ваше существо»;\n"
+          + "  — «не более чем одно» → «до одного», «любое количество» → «сколько угодно»;\n"
+          + "  — «Вы можете» → «Можете», «в этот ход» → «в этом ходу», без «тогда», «при этом», «который»;\n"
+          + "  — имя карты в тексте — через ~ или CARDNAME, если так в оригинале; без повторов слов;\n"
+          + "  — режимы «Выберите одно —» и «•» сохраняй, сокращай текст внутри режимов.\n"
+          + "Перед ответом посчитай длину. Верни только JSON-объект с теми же ключами.\n";
+
+    /**
+     * Проход сокращения для строк, не влезших в рамку при обычном шрифте. До двух попыток:
+     * во второй — только то, что после первой всё ещё не влезает даже с уменьшенным шрифтом.
+     */
     private Map<String, String> shorten(List<String> ids, Map<String, String> pending,
                                         Map<String, String> missing) {
         Map<String, String> fixed = new LinkedHashMap<String, String>();
-        StringBuilder b = new StringBuilder(
-                "Эти переводы не помещаются в рамку карты MTG Arena. Сократи каждый до max символов,\n"
-              + "сохранив весь смысл и разметку. Верни только JSON-объект с теми же ключами.\n"
-              + "{\n");
+        List<String> left = new ArrayList<String>(ids);
+        for (int round = 0; round < 2 && !left.isEmpty() && !cancel; round++) {
+            List<String> retry = new ArrayList<String>();
+            shortenOnce(left, pending, missing, fixed);
+            for (String id : left) {
+                if (fixed.containsKey(id)) continue;
+                if (!Rules.check(id, missing.get(id), pending.get(id)).ok) retry.add(id);
+            }
+            left = retry;
+        }
+        add("сокращено под рамку: " + fixed.size() + " из " + ids.size());
+        return fixed;
+    }
+
+    private void shortenOnce(List<String> ids, Map<String, String> pending,
+                             Map<String, String> missing, Map<String, String> fixed) {
+        StringBuilder b = new StringBuilder(SHORTEN_TASK).append("{\n");
         for (int i = 0; i < ids.size(); i++) {
             String id = ids.get(i);
             String en = missing.get(id);
@@ -602,18 +645,24 @@ public class Translate {
             answer = llm.chat(llm.prompt(), b.toString(), 3072);
         } catch (IOException e) {
             add("сокращение не удалось: " + e.getMessage());
-            return fixed;
+            return;
         }
         Map<String, String> got = parse(answer);
         for (int i = 0; i < ids.size(); i++) {
             String id = ids.get(i);
+            String en = missing.get(id);
             String ru = got.get(id);
             if (ru == null || ru.trim().isEmpty()) continue;
-            ru = fitNewlines(missing.get(id), ru);
-            if (Rules.check(id, missing.get(id), ru).ok) fixed.put(id, ru);
+            ru = fitNewlines(en, ru);
+            if (!Rules.check(id, en, ru).ok) continue;
+            if (Rules.fitsIdeal(id, en, ru)) {
+                fixed.put(id, ru);
+            } else if (Rules.visible(ru).length() < Rules.visible(pending.get(id)).length()
+                    || !Rules.check(id, en, pending.get(id)).ok) {
+                // не идеал, но короче прежнего (или прежний вообще не годился) — запомним как запасной
+                pending.put(id, ru);
+            }
         }
-        add("сокращено под рамку: " + fixed.size() + " из " + ids.size());
-        return fixed;
     }
 
     /** Разбор ответа модели, устойчивый к обрыву: целые пары забираем, хвост отбрасываем. */

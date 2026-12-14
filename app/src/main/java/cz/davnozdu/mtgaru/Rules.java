@@ -84,13 +84,30 @@ public final class Rules {
         return count;
     }
 
-    /** Влезает ли перевод в рамку карты (считаем по видимому тексту без тегов). */
-    public static boolean fitsFrame(String id, String en, String ru) {
+    /**
+     * Запас сверх идеального бюджета: такой текст в игре ужмёт автоподгонка шрифта
+     * (агент включает её у поля, если русский текст длиннее английского; шрифт — до 70%,
+     * то есть в рамку входит примерно вдвое больше текста).
+     */
+    public static final double FIT_SLACK = 1.3;
+    public static final int FIT_EXTRA_LINES = 2;
+
+    /** Идеал: влезает в рамку при обычном шрифте. Его и просим у модели. */
+    public static boolean fitsIdeal(String id, String en, String ru) {
         if (!id.startsWith("text:")) return true;
         int ruVisLen = visible(ru).length();
         if (ruVisLen > budget(id, en) + 2) return false;
         int allowed = Math.max(CARD_LINES, lines(en, CARD_WIDTH));
         return lines(ru, CARD_WIDTH) <= allowed + 1;
+    }
+
+    /** Допустимо: влезет в рамку с уменьшенным шрифтом. Длиннее — отклоняем. */
+    public static boolean fitsFrame(String id, String en, String ru) {
+        if (!id.startsWith("text:")) return true;
+        int ruVisLen = visible(ru).length();
+        if (ruVisLen > Math.round(budget(id, en) * FIT_SLACK) + 2) return false;
+        int allowed = Math.max(CARD_LINES, lines(en, CARD_WIDTH));
+        return lines(ru, CARD_WIDTH) <= allowed + FIT_EXTRA_LINES;
     }
 
     /* ------------------------------------------------------------ что не переводим */
