@@ -296,7 +296,7 @@ public class RuServer {
                     @Override
                     public void run() {
                         try {
-                            exportNotice = "собрано: " + export.build(store);
+                            exportNotice = "собрано: " + export.build(store, translate.doFlavor);
                         } catch (Exception e) {
                             exportNotice = "ошибка экспорта: " + e.getMessage();
                         }
@@ -306,7 +306,8 @@ public class RuServer {
             } else if ("POST".equals(method) && "/update".equals(route)) {
                 Map<String, String> f = form(body);
                 translate.setScope(f.containsKey("kind_ui"), f.containsKey("kind_names"),
-                        f.containsKey("kind_texts"));
+                        f.containsKey("kind_texts"), f.containsKey("kind_flavor"));
+                if (f.get("threads") != null) translate.setThreads(intOr(f.get("threads"), 1));
                 boolean scratch = "fresh".equals(f.get("scope"));
                 if (!translate.state.running) {
                     if (!translate.start(scratch)) llmNotice = translate.state.error;
@@ -562,8 +563,18 @@ public class RuServer {
                 .append(translate.doNames ? " checked" : "").append("> названия карт</label>");
         b.append("<label style='margin:0'><input type=checkbox name=kind_texts")
                 .append(translate.doTexts ? " checked" : "").append("> описания карт</label>");
+        b.append("<label style='margin:0'><input type=checkbox name=kind_flavor")
+                .append(translate.doFlavor ? " checked" : "").append("> художественный текст (цитаты)</label>");
         b.append("</div>");
-        b.append("<div class=muted style='margin-bottom:8px'>По умолчанию отмечено всё. Если нужно перевести только часть — снимите лишние галочки.</div>");
+        b.append("<div class=muted style='margin-bottom:8px'>Интерфейс, названия и описания отмечены по умолчанию. ")
+                .append("Художественные цитаты на картах — около трети всех текстов, на игру не влияют; включайте, если нужны.</div>");
+        b.append("<label style='margin:0 0 4px'>Потоков перевода</label><select name=threads style='margin-bottom:4px'>");
+        for (int n = 1; n <= Translate.MAX_THREADS; n++) {
+            b.append("<option value=").append(n).append(translate.threads == n ? " selected" : "").append(">")
+                    .append(n).append(n == 1 ? " (по умолчанию)" : "").append("</option>");
+        }
+        b.append("</select><div class=muted style='margin-bottom:8px'>Больше потоков — быстрее, но провайдер чаще ")
+                .append("отвечает ошибкой лимита. Применяется к следующему запуску перевода.</div>");
         if (ts.running) {
             b.append("<button class=big style='background:#7d2f2f' formaction=/update_stop>Остановить</button>");
         } else {

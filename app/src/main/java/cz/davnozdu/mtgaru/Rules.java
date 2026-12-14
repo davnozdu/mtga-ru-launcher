@@ -112,7 +112,11 @@ public final class Rules {
     /** Ключи, которые тоже не переводим: экраны лицензий, авторов, версий. */
     private static final String[] JUNK_IDS = {
             "/legal", "legal/", "eula", "privacy", "/credits", "credits/", "/license", "tos/",
-            "/about", "about/", "/copyright", "acknowledg", "opensource", "/patent"
+            "/about", "about/", "/copyright", "acknowledg", "opensource", "/patent",
+            // покупки на ПК (Xsolla) и iOS (Apple) — на Android эти строки не показываются
+            "ui:xsolla/", "ui:apple/",
+            // список стран в настройках аккаунта и технические ключи
+            "mainnav/countries/", "ui:fakething", "ui:font_"
     };
 
     public static boolean skip(String id, String en) {
@@ -125,10 +129,25 @@ public final class Rules {
         return false;
     }
 
+    /** Плейсхолдеры {x}, ссылки на другие ключи $/Path$ и rich-text теги — в них нечего переводить. */
+    private static final java.util.regex.Pattern NON_WORDS =
+            java.util.regex.Pattern.compile("<[^>]{1,80}>|\\{[^}]{0,40}\\}|\\$/[^$]{1,200}\\$");
+    /** Названия языков в меню выбора языка пишутся на самом языке — не переводим. */
+    private static final java.util.Set<String> LANGUAGE_NAMES = new java.util.HashSet<String>(java.util.Arrays.asList(
+            "english", "deutsch", "français", "francais", "español", "espanol", "italiano",
+            "português", "português brasileiro", "portugues brasileiro", "日本語", "한국어", "русский"));
+
     public static boolean skip(String en) {
         if (en == null) return true;
         String t = en.trim();
         if (t.length() < 2) return true;
+        if (LANGUAGE_NAMES.contains(t.toLowerCase(Locale.ROOT))) return true;
+        // смайлики, «{x}/{y}», «$/MainNav/...$», «<Event Name>», «t:cat c<=WGB» — нет слов для перевода
+        String words = NON_WORDS.matcher(t).replaceAll(" ");
+        int letters = 0;
+        for (int i = 0; i < words.length(); i++) if (Character.isLetter(words.charAt(i))) letters++;
+        if (letters < 2) return true;
+        if (t.matches("[a-z]{1,3}:\\S.*") && t.indexOf(' ') < 0 || t.matches("(?i)t:\\w+.*[<>=].*")) return true;
         if (t.length() > 600) return true;                 // простыни — не наш случай
         if (t.indexOf("http://") >= 0 || t.indexOf("https://") >= 0) return true;
         String low = t.toLowerCase(Locale.US);

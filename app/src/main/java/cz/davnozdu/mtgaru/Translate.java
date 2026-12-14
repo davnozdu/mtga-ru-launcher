@@ -62,6 +62,11 @@ public class Translate {
     public volatile boolean doUi = true;
     public volatile boolean doNames = true;
     public volatile boolean doTexts = true;
+    /** Флейвор-тексты карт (художественные цитаты): по умолчанию не переводим. */
+    public volatile boolean doFlavor = false;
+    /** Сколько пачек переводить параллельно: 1 (по умолчанию) … 4. */
+    public volatile int threads = 1;
+    public static final int MAX_THREADS = 4;
     private volatile boolean fromScratch = false;
 
     public Translate(Context context, PackStore store) {
@@ -73,14 +78,59 @@ public class Translate {
         doUi = prefs.getBoolean("ui", true);
         doNames = prefs.getBoolean("names", true);
         doTexts = prefs.getBoolean("texts", true);
+        threads = clampThreads(prefs.getInt("threads", 1));
+        doFlavor = prefs.getBoolean("flavor", false);
+    }
+
+    private static int clampThreads(int n) {
+        return Math.max(1, Math.min(MAX_THREADS, n));
+    }
+
+    /** Сохраняет число потоков перевода (1–4). */
+    public void setThreads(int n) {
+        threads = clampThreads(n);
+        prefs.edit().putInt("threads", threads).apply();
     }
 
     /** Сохраняет выбор галочек. */
-    public void setScope(boolean ui, boolean names, boolean texts) {
+    public void setScope(boolean ui, boolean names, boolean texts, boolean flavor) {
         doUi = ui;
         doNames = names;
         doTexts = texts;
-        prefs.edit().putBoolean("ui", ui).putBoolean("names", names).putBoolean("texts", texts).apply();
+        doFlavor = flavor;
+        prefs.edit().putBoolean("ui", ui).putBoolean("names", names).putBoolean("texts", texts)
+                .putBoolean("flavor", flavor).apply();
+    }
+
+    private volatile java.util.Set<String> keepEnglish = new java.util.HashSet<String>();
+
+    private File keepFile() {
+        File dir = ctx.getExternalFilesDir(null);
+        return new File(dir == null ? ctx.getFilesDir() : dir, "llm-keep-english.json");
+    }
+
+    private static java.util.Set<String> loadSet(File f) {
+        java.util.Set<String> out = new java.util.HashSet<String>();
+        if (!f.exists()) return out;
+        try (FileInputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+            org.json.JSONArray a = new org.json.JSONArray(new String(b.toByteArray(), StandardCharsets.UTF_8));
+            for (int i = 0; i < a.length(); i++) out.add(a.optString(i));
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private static void saveSet(File f, java.util.Set<String> set) {
+        org.json.JSONArray a = new org.json.JSONArray();
+        for (String s : set) a.put(s);
+        try (FileOutputStream out = new FileOutputStream(f)) {
+            out.write(a.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
+        }
     }
 
     public File progressFile() {
@@ -193,7 +243,7 @@ public class Translate {
         add(fromScratch ? "режим: всё с нуля" : "режим: только то, чего нет в текущем переводе");
         Map<String, String> missing;
         try {
-            missing = export.missing(store, fromScratch);
+            missing = export.missing(store, fromScratch, doFlavor);
         } catch (IOException e) {
             state.error = e.getMessage();
             add("нет данных: " + e.getMessage());
@@ -203,6 +253,10 @@ public class Translate {
 
         Map<String, String> done = fromScratch ? new LinkedHashMap<String, String>() : load(progressFile());
         if (fromScratch) save(progressFile(), done);
+        // строки, которые модель сознательно оставила по-английски (бренды, имена собственные):
+        // не отправляем их повторно при каждом запуске
+        keepEnglish = fromScratch ? new java.util.HashSet<String>() : loadSet(keepFile());
+        int kept = 0;
 
         List<String> ui = new ArrayList<>();
         List<String> names = new ArrayList<>();
@@ -210,6 +264,10 @@ public class Translate {
         for (Map.Entry<String, String> e : missing.entrySet()) {
             String id = e.getKey();
             if (done.containsKey(id)) continue;
+            if (keepEnglish.contains(id)) {
+                kept++;
+                continue;
+            }
             String kind = id.substring(0, id.indexOf(':'));
             if ("ui".equals(kind)) {
                 if (doUi) ui.add(id);
@@ -219,8 +277,9 @@ public class Translate {
                 texts.add(id);
             }
         }
+        if (kept > 0) add("оставлено по-английски по решению модели (не повторяем): " + kept);
         add("выбрано: интерфейс " + (doUi ? "да" : "нет") + ", имена " + (doNames ? "да" : "нет")
-                + ", тексты " + (doTexts ? "да" : "нет"));
+                + ", тексты " + (doTexts ? "да" : "нет") + ", флейвор " + (doFlavor ? "да" : "нет"));
 
         state.total = ui.size() + names.size() + texts.size();
         add("к переводу: интерфейс " + ui.size() + ", имена " + names.size() + ", тексты " + texts.size());
@@ -285,8 +344,8 @@ public class Translate {
     }
 
     /**
-     * Перевод пачками в несколько потоков: одна пачка у провайдера идёт десятки секунд,
-     * поэтому четыре параллельных запроса дают вчетверо больше строк в час.
+     * Перевод пачками в threads потоков (настройка, по умолчанию 1): одна пачка у провайдера
+     * идёт десятки секунд, параллельные запросы ускоряют, но чаще упираются в лимиты провайдера.
      */
     private void translate(List<String> ids, Map<String, String> missing, Map<String, String> done,
                            int batchSize, String label) {
@@ -315,11 +374,11 @@ public class Translate {
         final String tag = label;
         final Object lock = new Object();
         final java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger(0);
-        int workers = Math.min(4, Math.max(1, batches.size()));
+        int workers = Math.min(clampThreads(threads), Math.max(1, batches.size()));
         add(tag + ": " + batches.size() + " пачек, потоков " + workers);
         state.phase = tag + ": 0/" + state.total;
 
-        List<Thread> threads = new ArrayList<Thread>();
+        List<Thread> pool = new ArrayList<Thread>();
         for (int w = 0; w < workers; w++) {
             Thread t = new Thread(new Runnable() {
                 @Override
@@ -337,11 +396,11 @@ public class Translate {
             });
             t.setDaemon(true);
             t.start();
-            threads.add(t);
+            pool.add(t);
         }
-        for (int i = 0; i < threads.size(); i++) {
+        for (int i = 0; i < pool.size(); i++) {
             try {
-                threads.get(i).join();
+                pool.get(i).join();
             } catch (InterruptedException ignored) {
             }
         }
@@ -403,6 +462,13 @@ public class Translate {
                 continue;
             }
             ru = fitNewlines(en, ru);
+            if (ru.trim().equals(en.trim())) {
+                // модель не стала переводить (бренд, имя, код) — запоминаем, чтобы не гонять заново
+                synchronized (lock) {
+                    keepEnglish.add(id);
+                }
+                continue;
+            }
             Rules.Verdict verdict = Rules.check(id, en, ru);
             if (!verdict.ok) {
                 if (verdict.reason.startsWith("текст правил не влезает")) {
@@ -434,6 +500,7 @@ public class Translate {
                 }
             }
             save(progressFile(), done);
+            saveSet(keepFile(), keepEnglish);
             state.phase = label + ": " + state.done + "/" + state.total;
         }
     }
