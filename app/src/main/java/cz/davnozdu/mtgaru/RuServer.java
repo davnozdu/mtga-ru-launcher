@@ -150,7 +150,6 @@ public class RuServer {
                 upload(s, headers, body);
             } else if ("POST".equals(method) && "/select".equals(route)) {
                 store.setActive(form(body).get("name"));
-                autoPatch.refreshIfEnabled(store);
                 redirect(s);
             } else if ("POST".equals(method) && "/module".equals(route)) {
                 String msg;
