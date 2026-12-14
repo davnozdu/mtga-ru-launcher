@@ -30,15 +30,29 @@ public class RuServer {
     private final Context ctx;
     private final PackStore store;
     private final Injector injector;
+    private final AutoPatch autoPatch;
 
     private ServerSocket socket;
     private volatile boolean running = true;
     private int port = -1;
+    private String cachedStatus = null;
+    private long cachedStatusAt = 0;
 
     public RuServer(Context context) {
         this.ctx = context.getApplicationContext();
         this.store = new PackStore(this.ctx);
         this.injector = new Injector(this.ctx);
+        this.autoPatch = new AutoPatch(this.ctx);
+    }
+
+    /** Статус автоподхвата с кэшем на 3 с, чтобы не дёргать root на каждый рендер. */
+    private String autoPatchStatus() {
+        long now = System.currentTimeMillis();
+        if (cachedStatus == null || now - cachedStatusAt > 3000) {
+            cachedStatus = autoPatch.status();
+            cachedStatusAt = now;
+        }
+        return cachedStatus;
     }
 
     public int start() {
@@ -132,7 +146,16 @@ public class RuServer {
                 upload(s, headers, body);
             } else if ("POST".equals(method) && "/select".equals(route)) {
                 store.setActive(form(body).get("name"));
+                autoPatch.refreshIfEnabled(store);
                 redirect(s);
+            } else if ("POST".equals(method) && "/autopatch_on".equals(route)) {
+                autoPatch.enable(store);
+                cachedStatus = null;
+                redirectTo(s, "/?auto=1");
+            } else if ("POST".equals(method) && "/autopatch_off".equals(route)) {
+                autoPatch.disable();
+                cachedStatus = null;
+                redirectTo(s, "/?auto=1");
             } else if ("POST".equals(method) && "/delete".equals(route)) {
                 store.delete(form(body).get("name"));
                 redirect(s);
@@ -166,6 +189,8 @@ public class RuServer {
             try {
                 PackStore.Info info = store.save(p.filename, p.data);
                 store.setActive(info.slug);
+                autoPatch.refreshIfEnabled(store);
+                cachedStatus = null;
                 message = "загружено: " + info.name + " (" + info.pairs + " пар)";
             } catch (Exception e) {
                 message = "ошибка разбора: " + e.getMessage();
@@ -211,6 +236,23 @@ public class RuServer {
                     .append(esc(act.name)).append("</b> · ").append(act.pairs).append(" пар</div>");
             b.append("<form method=post action=/launch><button class=big>Запустить игру с переводом</button></form>");
             b.append("<div class=muted style='margin-top:8px'>Если MTG Arena уже запущена с этим же переводом — лаунчер просто откроет её, ничего не убивая. Если без перевода или перевод обновился — остановит и запустит заново. В фоне он ничего не держит: закрыли приложение — процесс завершён.</div>");
+        }
+        b.append("</div>");
+
+        /* --- автоподхват запуска --- */
+        String ap = autoPatchStatus();
+        b.append("<h2>Автоподхват запуска</h2><div class=card>");
+        if ("ON".equals(ap)) {
+            b.append("<b class=ok>Включён.</b> Игру можно запускать с рабочего стола — перевод подключится сам.");
+            b.append("<div class=muted style='margin-top:6px'>Watcher ждёт событие запуска игры на потоке logcat: пока игру не запускают, он просто спит и батарею не тратит.</div>");
+            b.append("<form method=post action=/autopatch_off><button class=gray>Выключить</button></form>");
+        } else {
+            b.append("<b>Выключен.</b> Игра запускается только кнопкой выше.");
+            if (!"OFF".equals(ap)) {
+                b.append("<div class=muted>root: ").append(esc(ap)).append("</div>");
+            }
+            b.append("<form method=post action=/autopatch_on><button>Включить автоподхват</button></form>");
+            b.append("<div class=muted style='margin-top:6px'>Ставит KernelSU-модуль: он засыпает на потоке logcat и просыпается только на запуск MTG Arena.</div>");
         }
         b.append("</div>");
 
