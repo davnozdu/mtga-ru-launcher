@@ -147,8 +147,11 @@ public class Llm {
         HttpURLConnection c = open(base() + "/chat/completions", "POST");
         c.setDoOutput(true);
         c.setRequestProperty("Content-Type", "application/json");
+        byte[] payload = req.toString().getBytes(StandardCharsets.UTF_8);
+        // без длины HttpURLConnection шлёт тело чанками, и сервер на большом теле может зависнуть
+        c.setFixedLengthStreamingMode(payload.length);
         OutputStream os = c.getOutputStream();
-        os.write(req.toString().getBytes(StandardCharsets.UTF_8));
+        os.write(payload);
         os.flush();
         os.close();
 
