@@ -277,7 +277,7 @@ public class Translate {
                     state.skipped++;
                     continue;
                 }
-                if (Rules.skip(en)) {              // юридические тексты, ссылки и простыни не переводим
+                if (Rules.skip(id, en)) {          // лицензии, права, авторы, ссылки и простыни не переводим
                     state.skipped++;
                     continue;
                 }

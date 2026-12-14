@@ -85,8 +85,29 @@ public final class Rules {
             "end user license", "eula", "code of conduct", "terms of use", "cookie policy",
             "by clicking", "by using the service", "you agree", "governing law", "arbitration",
             "class action", "waive any right", "collect information about you", "personal data",
-            "all rights reserved", "subject to change", "without notice"
+            "all rights reserved", "subject to change", "without notice",
+            // лицензии, права, разработчики и техмусор
+            "copyright", "trademark", "\u00a9", "\u00ae", "\u2122", "licensed", "license", "licence",
+            "wizards of the coast", "hasbro", "third-party", "third party", "open source", "opensource",
+            "unity technologies", "unreal engine", "patent", "eula", "credits", "special thanks",
+            "build version", "server version", "compliance", "gdpr", "coppa", "california residents"
     };
+
+    /** Ключи, которые тоже не переводим: экраны лицензий, авторов, версий. */
+    private static final String[] JUNK_IDS = {
+            "/legal", "legal/", "eula", "privacy", "/credits", "credits/", "/license", "tos/",
+            "/about", "about/", "/copyright", "acknowledg", "opensource", "/patent"
+    };
+
+    public static boolean skip(String id, String en) {
+        if (skip(en)) return true;
+        if (id == null) return false;
+        String low = id.toLowerCase(Locale.US);
+        for (int i = 0; i < JUNK_IDS.length; i++) {
+            if (low.contains(JUNK_IDS[i])) return true;
+        }
+        return false;
+    }
 
     public static boolean skip(String en) {
         if (en == null) return true;
