@@ -233,15 +233,6 @@ public class Export {
 
     /** Находит свежий Raw_*-файл в каталоге игры и копирует его в кэш приложения через su. */
 
-    /** su в приложении не виден через PATH — нужен абсолютный путь. */
-    private static String su() {
-        String[] candidates = {"/system/bin/su", "/system/xbin/su", "/data/adb/ksu/bin/su", "/sbin/su"};
-        for (int i = 0; i < candidates.length; i++) {
-            java.io.File f = new java.io.File(candidates[i]);
-            if (f.exists() && f.canExecute()) return candidates[i];
-        }
-        return "su";
-    }
 
     private File copyRaw(String prefix) {
         File cache = new File(ctx.getCacheDir(), "db");
@@ -252,19 +243,7 @@ public class Export {
                 "[ -n \"$SRC\" ] || exit 9\n" +
                 "cp \"$SRC\" '" + dst.getAbsolutePath() + "'\n" +
                 "chmod 644 '" + dst.getAbsolutePath() + "'\n";
-        File sh = new File(ctx.getCacheDir(), "cp_db.sh");
-        try {
-            FileOutputStream o = new FileOutputStream(sh);
-            o.write(("#!/system/bin/sh\n" + script).getBytes(StandardCharsets.UTF_8));
-            o.close();
-            ProcessBuilder pb = new ProcessBuilder(su(), "-c", "/system/bin/sh " + sh.getAbsolutePath());
-            pb.redirectErrorStream(true);
-            InputStream in = pb.start().getInputStream();
-            byte[] buf = new byte[1024];
-            while (in.read(buf) > 0) { /* ждём завершения */ }
-        } catch (Exception e) {
-            return dst.exists() ? dst : null;
-        }
+        Shell.run(ctx.getCacheDir(), script);
         return dst.exists() ? dst : null;
     }
 

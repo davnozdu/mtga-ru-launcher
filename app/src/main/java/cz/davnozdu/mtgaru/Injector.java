@@ -104,15 +104,6 @@ public class Injector {
     /* ------------------------------------------------------------------ внутреннее */
 
 
-    /** su в приложении не виден через PATH — нужен абсолютный путь. */
-    private static String su() {
-        String[] candidates = {"/system/bin/su", "/system/xbin/su", "/data/adb/ksu/bin/su", "/sbin/su"};
-        for (int i = 0; i < candidates.length; i++) {
-            java.io.File f = new java.io.File(candidates[i]);
-            if (f.exists() && f.canExecute()) return candidates[i];
-        }
-        return "su";
-    }
 
     private void runInjector(String jsPath) {
         String inj = ctx.getApplicationInfo().nativeLibraryDir + "/libfridainject.so";
@@ -174,42 +165,9 @@ public class Injector {
                 "echo \"[инжектор завершился: $code]\"\n" +
                 "if [ $code -eq 0 ]; then echo \"$PID $JS_MT\" > \"$STATE\"; fi\n";
 
-        File shFile = new File(ctx.getCacheDir(), "run.sh");
-        try {
-            FileOutputStream o = new FileOutputStream(shFile);
-            o.write(script.getBytes(StandardCharsets.UTF_8));
-            o.flush();
-            o.close();
-        } catch (IOException e) {
-            appendLog("не записался run.sh: " + e.getMessage());
-            return;
-        }
-
-        String cmd = "/system/bin/sh " + quote(shFile.getAbsolutePath());
-        Process p = null;
-        try {
-            ProcessBuilder pb = new ProcessBuilder(su(), "-c", cmd);
-            pb.redirectErrorStream(true);
-            p = pb.start();
-        } catch (IOException e) {
-            appendLog("su недоступен: " + e.getMessage());
-            return;
-        }
-
-        StringBuilder out = new StringBuilder();
-        try {
-            BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
-            String line;
-            while ((line = r.readLine()) != null) {
-                out.append(line).append('\n');
-                if (out.length() > LOG_LIMIT) break;
-            }
-            int code = p.waitFor();
-            appendLog(out.toString());
-            appendLog("[su exit " + code + "]");
-        } catch (Exception e) {
-            appendLog("ошибка чтения вывода: " + e.getMessage());
-        }
+        Shell.Result res = Shell.run(ctx.getCacheDir(), script);
+        appendLog(res.output);
+        appendLog("[su " + res.path + " exit " + res.code + "]");
     }
 
     private void appendLog(String text) {
