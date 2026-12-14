@@ -127,6 +127,7 @@ public class Translate {
         cancel = false;
         fromScratch = scratch;
         state.running = true;
+        Fgs.start(ctx);   // переводим минутами — процесс не должен замерзать
         state.phase = "подготовка";
         state.done = 0;
         state.total = 0;
@@ -160,6 +161,7 @@ public class Translate {
                 } finally {
                     state.running = false;
                     state.phase = "простой";
+                    Fgs.stopIfIdle(ctx, false);   // работа кончилась и экран не смотрит — службу гасим
                     if (wl != null && wl.isHeld()) {
                         try {
                             wl.release();

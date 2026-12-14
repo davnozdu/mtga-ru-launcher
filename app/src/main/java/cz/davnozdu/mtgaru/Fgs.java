@@ -1,0 +1,90 @@
+package cz.davnozdu.mtgaru;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+import android.os.IBinder;
+
+/**
+ * Foreground-служба: не даёт системе заморозить приложение в фоне.
+ *
+ * Нужна потому, что перевод идёт минутами, а Android усыпляет фоновый процесс
+ * (cgroup freezer): HTTP-интерфейс перестаёт отвечать, задача умирает. Пока висит
+ * уведомление службы, процесс живой и работа продолжается с выключенным экраном.
+ *
+ * Модуль ядра тут не помог бы: жизненным циклом процессов управляет userspace.
+ */
+public class Fgs extends Service {
+
+    private static final String CHANNEL = "mtgaru";
+    private static final int ID = 8737;
+
+    /** Активность на экране (тогда службу можно гасить, если задачи нет). */
+    public static volatile boolean visible = false;
+
+    public static void start(Context c) {
+        Intent i = new Intent(c, Fgs.class);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) c.startForegroundService(i);
+            else c.startService(i);
+        } catch (Exception ignored) {
+            // фоновая служба запрещена — работаем как раньше, без неё
+        }
+    }
+
+    /** Гасим только если пользователь не смотрит на приложение и перевода нет. */
+    public static void stopIfIdle(Context c, boolean jobRunning) {
+        if (visible || jobRunning) return;
+        try {
+            c.stopService(new Intent(c, Fgs.class));
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && nm.getNotificationChannel(CHANNEL) == null) {
+                NotificationChannel ch = new NotificationChannel(CHANNEL, "MTGA RU",
+                        NotificationManager.IMPORTANCE_LOW);
+                ch.setShowBadge(false);
+                nm.createNotificationChannel(ch);
+            }
+            b = new Notification.Builder(this, CHANNEL);
+        } else {
+            b = new Notification.Builder(this);
+        }
+
+        Intent open = new Intent(this, MainActivity.class);
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent pi = PendingIntent.getActivity(this, 0, open,
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                        ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                        : PendingIntent.FLAG_UPDATE_CURRENT);
+
+        b.setContentTitle("MTGA RU")
+                .setContentText("Перевод и интерфейс работают в фоне")
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setOngoing(true)
+                .setContentIntent(pi);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(ID, b.build(), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        } else {
+            startForeground(ID, b.build());
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}
