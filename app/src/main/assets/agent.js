@@ -66,6 +66,21 @@ function buildNormIndex() {
   return n;
 }
 
+// динамические строки: время до конца события, счётчики и т.п.
+// применяются, если точного и нормализованного совпадения нет
+const REGEX = [
+  [/^Starts in (.+)$/i, 'Начало через $1'],
+  [/^Sign-up ends in (.+)$/i, 'Регистрация завершится через $1'],
+  [/^Signups? close in (.+)$/i, 'Регистрация закроется через $1'],
+  [/^Ends in (.+)$/i, 'Закончится через $1'],
+  [/^(.+) ends in (.+)$/i, '$1 закончится через $2'],
+  [/^(.+) starts in (.+)$/i, '$1 начнётся через $2'],
+  [/^Time left[: ]+(.+)$/i, 'Осталось: $1'],
+  [/^(\d+)\s+days? left$/i, 'Осталось дней: $1'],
+  [/^(\d+)\s+hours? left$/i, 'Осталось часов: $1'],
+  [/^(\d+)\s+minutes? left$/i, 'Осталось минут: $1'],
+];
+
 const memo = new Map();
 function translate(src) {
   if (typeof src !== 'string' || src.length === 0 || src.length > CFG.maxLen) return null;
@@ -74,6 +89,11 @@ function translate(src) {
   if (known !== undefined) return known;
   let out = EX[src];
   if (out === undefined) out = NM[normKey(src)];
+  if (out === undefined) {
+    for (let i = 0; i < REGEX.length; i++) {
+      if (REGEX[i][0].test(src)) { out = src.replace(REGEX[i][0], REGEX[i][1]); break; }
+    }
+  }
   if (out === undefined || out === src) out = null;
   if (memo.size >= CFG.cacheSize) memo.clear();
   memo.set(src, out);
