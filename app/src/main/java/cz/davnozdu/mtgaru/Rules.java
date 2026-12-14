@@ -1,0 +1,229 @@
+package cz.davnozdu.mtgaru;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Валидатор перевода. Ни одна пара не попадает в пак, пока не пройдёт проверки:
+ * разметка и плейсхолдеры на месте, символы маны не переведены, текст правил влезает
+ * в рамку карты MTG Arena, значения не пустые и не остались английскими.
+ */
+public final class Rules {
+
+    /** Ширина строки текста карты при обычном шрифте и число строк в рамке. */
+    public static final int CARD_WIDTH = 38;
+    public static final int CARD_LINES = 3;
+    public static final String CARD_WIDTH_NOTE = "3 строки по 38 символов";
+
+    public static final class Verdict {
+        public boolean ok;
+        public String reason = "";
+
+        public String toString() {
+            return ok ? "ok" : reason;
+        }
+    }
+
+    private Rules() {
+    }
+
+    /* ------------------------------------------------------------ бюджет и рамка */
+
+    public static int budget(String id, String en) {
+        if (en == null) return 40;
+        if (id.startsWith("name:")) return Math.max(16, Math.min(40, en.length() + 4));
+        if (id.startsWith("text:")) {
+            int byOriginal = (int) Math.round(en.length() * 1.1) + 4;
+            return Math.min(byOriginal, CARD_LINES * CARD_WIDTH);
+        }
+        return Math.max(8, en.length() + 8);
+    }
+
+    /** Сколько строк займёт текст при переносе по словам в рамке шириной width. */
+    public static int lines(String s, int width) {
+        if (s == null || s.isEmpty()) return 0;
+        int count = 1, cur = 0;
+        String[] words = s.split(" ");
+        for (int i = 0; i < words.length; i++) {
+            int w = words[i].length();
+            if (cur == 0) {
+                cur = w;
+                while (cur > width) {
+                    count++;
+                    cur -= width;
+                }
+            } else if (cur + 1 + w <= width) {
+                cur += 1 + w;
+            } else {
+                count++;
+                cur = w;
+                while (cur > width) {
+                    count++;
+                    cur -= width;
+                }
+            }
+        }
+        return count;
+    }
+
+    /** Влезает ли перевод в рамку карты. */
+    public static boolean fitsFrame(String id, String en, String ru) {
+        if (!id.startsWith("text:")) return true;
+        if (ru.length() > budget(id, en) + 2) return false;
+        int allowed = Math.max(CARD_LINES, lines(en, CARD_WIDTH));
+        return lines(ru, CARD_WIDTH) <= allowed + 1;
+    }
+
+    /* ------------------------------------------------------------ проверка пары */
+
+    public static Verdict check(String id, String en, String ru) {
+        Verdict v = new Verdict();
+        v.ok = false;
+
+        if (en == null || en.trim().isEmpty()) {
+            v.reason = "пустой оригинал";
+            return v;
+        }
+        if (ru == null || ru.trim().isEmpty()) {
+            v.reason = "пустой перевод";
+            return v;
+        }
+        if (ru.indexOf('\n') >= 0 || ru.indexOf('\r') >= 0) {
+            v.reason = "перевод строки внутри значения";
+            return v;
+        }
+        if (ru.indexOf('=') >= 0) {
+            v.reason = "знак = внутри значения ломает формат";
+            return v;
+        }
+        if (ru.trim().equals(en.trim())) {
+            v.reason = "перевод совпадает с оригиналом";
+            return v;
+        }
+        if (hasLetters(en) && !hasCyrillic(ru)) {
+            v.reason = "в переводе нет кириллицы";
+            return v;
+        }
+
+        if (count(en, '{') != count(ru, '{') || count(en, '}') != count(ru, '}')) {
+            v.reason = "не совпало число {…}-плейсхолдеров";
+            return v;
+        }
+        if (count(en, '<') != count(ru, '<') || count(en, '>') != count(ru, '>')) {
+            v.reason = "не совпало число rich-text тегов";
+            return v;
+        }
+        if (count(en, '~') != count(ru, '~')) {
+            v.reason = "потерян или добавлен символ ~";
+            return v;
+        }
+        String mana = manaSymbols(en);
+        if (!mana.equals(manaSymbols(ru))) {
+            v.reason = "изменены символы маны: было " + mana + ", стало " + manaSymbols(ru);
+            return v;
+        }
+        if (id.startsWith("name:")) {
+            if (ru.length() > budget(id, en) + 4) {
+                v.reason = "название карты длиннее " + budget(id, en) + " символов";
+                return v;
+            }
+        }
+        if (!fitsFrame(id, en, ru)) {
+            v.reason = "текст правил не влезает в рамку карты (" + CARD_WIDTH_NOTE
+                    + ", у перевода " + lines(ru, CARD_WIDTH) + " строк и " + ru.length() + " символов)";
+            return v;
+        }
+        v.ok = true;
+        return v;
+    }
+
+    /* ------------------------------------------------------------ проверка пака */
+
+    public static final class Report {
+        public int total;
+        public int ok;
+        public final Map<String, Integer> reasons = new LinkedHashMap<>();
+        public final List<String> samples = new ArrayList<>();
+
+        public String text() {
+            StringBuilder b = new StringBuilder();
+            b.append("проверено пар: ").append(total).append(", прошло: ").append(ok)
+                    .append(", отклонено: ").append(total - ok);
+            for (Map.Entry<String, Integer> e : reasons.entrySet()) {
+                b.append("\n  • ").append(e.getKey()).append(" — ").append(e.getValue());
+            }
+            for (int i = 0; i < samples.size(); i++) {
+                b.append("\n  пример: ").append(samples.get(i));
+            }
+            return b.toString();
+        }
+    }
+
+    /** Оставляет только прошедшие проверку пары, остальное считает по причинам. */
+    public static Map<String, String> filter(Map<String, String> pairs, Report report) {
+        Map<String, String> out = new LinkedHashMap<>();
+        report.total = pairs.size();
+        int n = 0;
+        for (Map.Entry<String, String> e : pairs.entrySet()) {
+            Verdict v = check("ui:" + n++, e.getKey(), e.getValue());
+            if (v.ok) {
+                out.put(e.getKey(), e.getValue());
+                report.ok++;
+            } else {
+                Integer was = report.reasons.get(v.reason);
+                report.reasons.put(v.reason, was == null ? 1 : was + 1);
+                if (report.samples.size() < 3) {
+                    report.samples.add(cut(e.getKey()) + " → " + cut(e.getValue()) + "  (" + v.reason + ")");
+                }
+            }
+        }
+        return out;
+    }
+
+    /* ------------------------------------------------------------ мелочи */
+
+    private static String cut(String s) {
+        String t = s.replace('\n', ' ');
+        return t.length() > 48 ? t.substring(0, 48) + "…" : t;
+    }
+
+    private static boolean hasLetters(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isLetter(s.charAt(i))) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasCyrillic(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 'А' && c <= 'я') return true;
+            if (c == 'Ё' || c == 'ё') return true;
+        }
+        return false;
+    }
+
+    private static int count(String s, char c) {
+        int n = 0;
+        for (int i = 0; i < s.length(); i++) if (s.charAt(i) == c) n++;
+        return n;
+    }
+
+    /** Множество символов маны в порядке появления, например {W}{U}{2}. */
+    private static String manaSymbols(String s) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) != '{') continue;
+            int end = s.indexOf('}', i);
+            if (end < 0) break;
+            String token = s.substring(i, end + 1);
+            String inner = token.substring(1, token.length() - 1).toUpperCase(Locale.US);
+            if (inner.matches("[WUBRGXCP0-9]+(/[WUBRGCP])?")) b.append(token.toUpperCase(Locale.US));
+            i = end;
+        }
+        return b.toString();
+    }
+}

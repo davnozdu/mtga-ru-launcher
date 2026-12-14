@@ -277,9 +277,15 @@ public class Translate {
                     continue;
                 }
                 ru = ru.replace('\n', ' ').replace('\r', ' ').trim();
-                if (!compatible(en, ru)) {
-                    state.failed++;
-                    add(label + ": отброшено (разметка не совпала): " + cut(en));
+                Rules.Verdict verdict = Rules.check(id, en, ru);
+                if (!verdict.ok) {
+                    if (verdict.reason.startsWith("текст правил не влезает")) {
+                        repair.add(id);
+                        pending.put(id, ru);
+                    } else {
+                        state.failed++;
+                        add(label + ": отклонено — " + verdict.reason + ": " + cut(en));
+                    }
                     continue;
                 }
                 if (!fits(id, en, ru)) {
@@ -303,6 +309,38 @@ public class Translate {
             state.phase = label + ": " + state.done + "/" + state.total;
             sleep(250);
         }
+    }
+
+    private static String userMessage(List<String> batch, Map<String, String> missing) {
+        StringBuilder b = new StringBuilder(
+                "Переведи строки клиента MTG Arena. В каждой строке есть kind (тип) и max (предел символов).\n"
+              + "Ответ — только JSON-объект вида {\"<id>\":\"<перевод>\"}, ключи сохранить как есть.\n{\n");
+        for (int i = 0; i < batch.size(); i++) {
+            String id = batch.get(i);
+            if (i > 0) b.append(",\n");
+            b.append('"').append(id).append("\":{\"kind\":\"").append(kindOf(id))
+                    .append("\",\"max\":").append(budget(id, missing.get(id)))
+                    .append(",\"en\":\"").append(esc(missing.get(id))).append("\"}");
+        }
+        return b.append("\n}").toString();
+    }
+
+    private static String kindOf(String id) {
+        if (id.startsWith("name:")) return "название карты";
+        if (id.startsWith("text:")) return "правила карты";
+        return "интерфейс";
+    }
+
+    static int budget(String id, String en) {
+        return Rules.budget(id, en);
+    }
+
+    static int lines(String s, int width) {
+        return Rules.lines(s, width);
+    }
+
+    static boolean fits(String id, String en, String ru) {
+        return Rules.fitsFrame(id, en, ru);
     }
 
     private static String userMessage(List<String> batch, Map<String, String> missing) {

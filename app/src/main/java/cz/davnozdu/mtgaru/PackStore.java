@@ -27,6 +27,7 @@ public class PackStore {
 
     private static final int MAX_PAIRS = 200000;
 
+    private final Context ctx;
     private final File root;
     private final SharedPreferences prefs;
 
@@ -36,6 +37,8 @@ public class PackStore {
         public int pairs;
         public long bytes;
         public long time;
+        public int rejected;
+        public String report = "";
 
         public long kbytes() {
             return Math.max(1, bytes / 1024);
@@ -43,6 +46,7 @@ public class PackStore {
     }
 
     public PackStore(Context ctx) {
+        this.ctx = ctx.getApplicationContext();
         root = new File(ctx.getFilesDir(), "packs");
         if (!root.exists()) root.mkdirs();
         prefs = ctx.getSharedPreferences("launcher", Context.MODE_PRIVATE);
@@ -61,10 +65,18 @@ public class PackStore {
         }
         if (pairs.isEmpty()) throw new IOException("в файле не найдено ни одной пары «английский=русский»");
 
+        Rules.Report report = new Rules.Report();
+        Map<String, String> checked = validate(pairs, report);
+        if (checked.isEmpty()) {
+            throw new IOException("ни одна строка не прошла проверку — " + report.text());
+        }
+
         Info info = new Info();
         info.slug = uniqueSlug(slugify(name));
         info.name = name;
-        info.pairs = pairs.size();
+        info.pairs = checked.size();
+        info.rejected = report.total - report.ok;
+        info.report = report.text();
         info.time = System.currentTimeMillis();
 
         File dir = new File(root, info.slug);
@@ -72,7 +84,7 @@ public class PackStore {
 
         JSONObject dict = new JSONObject();
         try {
-            for (Map.Entry<String, String> e : pairs.entrySet()) {
+            for (Map.Entry<String, String> e : checked.entrySet()) {
                 dict.put(e.getKey(), e.getValue());
             }
         } catch (org.json.JSONException e) {
@@ -157,6 +169,44 @@ public class PackStore {
         while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
         in.close();
         return new String(b.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Проверка пар валидатором. Тип строки берём из баз игры, если копии уже лежат
+     * у нас: тогда у текстов правил проверяется рамка карты. Нет копий — проверяются
+     * только общие правила (разметка, мана, кириллица).
+     */
+    private Map<String, String> validate(Map<String, String> pairs, Rules.Report report) {
+        Map<String, String> kinds = new LinkedHashMap<>();
+        try {
+            kinds = new Export(ctx).kindIndex();
+        } catch (Throwable ignored) {
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        report.total = pairs.size();
+        for (Map.Entry<String, String> e : pairs.entrySet()) {
+            String en = e.getKey();
+            String ru = e.getValue();
+            String kind = kinds.get(en);
+            if (kind == null) kind = "ui";     // тип неизвестен — проверяем общие правила
+            Rules.Verdict v = Rules.check(kind + ":0", en, ru);
+            if (v.ok) {
+                out.put(en, ru);
+                report.ok++;
+            } else {
+                Integer was = report.reasons.get(v.reason);
+                report.reasons.put(v.reason, was == null ? 1 : was + 1);
+                if (report.samples.size() < 3) {
+                    report.samples.add(cut(en) + " → " + cut(ru) + "  (" + v.reason + ")");
+                }
+            }
+        }
+        return out;
+    }
+
+    private static String cut(String s) {
+        String t = s == null ? "" : s.replace('\n', ' ');
+        return t.length() > 44 ? t.substring(0, 44) + "…" : t;
     }
 
     /* ------------------------------------------------------------------ разбор */

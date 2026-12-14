@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -73,6 +74,46 @@ public class Export {
         writeZip(strings, store, st.uiTotal, st.uiMissing, st.nameTotal, st.nameMissing, st.textTotal, st.textMissing);
         return "непереведённого: интерфейс " + st.uiMissing + ", имена карт " + st.nameMissing
                 + ", тексты карт " + st.textMissing + " (всего " + strings.size() + " строк)";
+    }
+
+    /**
+     * Английский текст -> тип строки ("text", "name", "ui"). Нужен валидатору, чтобы
+     * проверять рамку карты именно у текстов правил, а не у всего подряд.
+     * Если копий баз нет, возвращает пустой индекс — тогда проверяются только общие правила.
+     */
+    public Map<String, String> kindIndex() {
+        Map<String, String> out = new LinkedHashMap<>();
+        File ui = copyRawQuiet("Raw_ClientLocalization");
+        File cards = copyRawQuiet("Raw_CardDatabase");
+        try {
+            if (ui != null) {
+                SQLiteDatabase db = SQLiteDatabase.openDatabase(ui.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+                Cursor c = db.rawQuery("select enUS from Loc where enUS is not null and enUS <> ''", null);
+                while (c.moveToNext()) out.put(c.getString(0), "ui");
+                c.close();
+                db.close();
+            }
+            if (cards != null) {
+                SQLiteDatabase db = SQLiteDatabase.openDatabase(cards.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+                Cursor c = db.rawQuery(
+                        "select distinct l.Loc from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId "
+                                + "where l.Loc is not null and l.Loc <> ''", null);
+                while (c.moveToNext()) out.put(c.getString(0), "name");
+                c.close();
+                Cursor t = db.rawQuery(
+                        "select Loc from Localizations_enUS where Formatted = 0 and Loc is not null and Loc <> ''", null);
+                while (t.moveToNext()) out.put(t.getString(0), "text");
+                t.close();
+                db.close();
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private File copyRawQuiet(String prefix) {
+        File copy = new File(new Module(ctx).dbDir(), prefix + ".mtga");
+        return copy.exists() && copy.length() > 1024 ? copy : null;
     }
 
     /** id -> английский текст: всё, чего нет в активном переводе. */
@@ -146,7 +187,7 @@ public class Export {
         ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(out));
         try {
             zos.putNextEntry(new ZipEntry("INSTRUCTIONS.md"));
-            zos.write(instructions().getBytes(StandardCharsets.UTF_8));
+            zos.write(instructionsAsset().getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
 
             zos.putNextEntry(new ZipEntry("strings.json"));
@@ -266,59 +307,18 @@ public class Export {
 
     /* ------------------------------------------------------------------ инструкция */
 
-    private static String instructions() {
-        return "# Задание на перевод MTG Arena (Android)\n" +
-                "\n" +
-                "В архиве лежит `strings.json` — строки игры, которых нет в текущем переводе.\n" +
-                "Нужно вернуть **один zip-архив**, который принимает лаунчер MTGA RU без доработок.\n" +
-                "\n" +
-                "## Формат ответа\n" +
-                "\n" +
-                "```\n" +
-                "translation.zip\n" +
-                "└── Text/\n" +
-                "    ├── Интерфейс.txt      строки с id, начинающимся на ui:\n" +
-                "    ├── Card names.txt     id начинается на name:\n" +
-                "    └── Card text.txt      id начинается на text:\n" +
-                "```\n" +
-                "\n" +
-                "Каждый файл — обычный UTF-8 текст, по одной паре на строку, разделитель — первый символ `=`:\n" +
-                "\n" +
-                "```\n" +
-                "<английский текст>=<русский текст>\n" +
-                "```\n" +
-                "\n" +
-                "Ключ (левая часть) должен **побайтово совпадать** со значением поля `en` из `strings.json`:\n" +
-                "те же пробелы, регистр, теги, знаки препинания. Правая часть — перевод.\n" +
-                "Строки, которые не переводим (например, только цифры или служебные ключи), просто не выводить.\n" +
-                "\n" +
-                "## Обязательные правила\n" +
-                "\n" +
-                "1. Плейсхолдеры сохранять без изменений: `{mana}`, `{numeral}`, `{card}`, `{player}`, `%s`, `%1$s`,\n" +
-                "   `{T}`, `{C}`, `+1/+1`. Порядок слов можно менять, сами плейсхолдеры — нет.\n" +
-                "2. Rich-text теги сохранять: `<#RRGGBB>...</color>`, `<b>`, `<i>`, `<nobr>`, `<size=..>`. Теги можно\n" +
-                "   переносить внутри строки, но нельзя терять, дублировать или менять в них цвета.\n" +
-                "3. Символы маны не переводить: `{W}`, `{U}`, `{B}`, `{R}`, `{G}`, `{X}`, `{2}`, `{W/P}`.\n" +
-                "4. Не переводить собственные имена карт в `Card names.txt` механически: используйте\n" +
-                "   официальные русские названия карт MTG (Scryfall: `printed_name` для `lang=ru`), если они\n" +
-                "   известны; иначе — транслитерация, принятая в русском сообществе MTG.\n" +
-                "5. Термины механик брать из `glossary.tsv` (это уже утверждённые переводы) и соблюдать\n" +
-                "   единообразие: Flying → Полёт, Trample → Пробивной удар, Haste → Ускорение и т.д.\n" +
-                "6. `Card text.txt` — текст правил. Одна пара на строку файла: переводы строк внутри значения\n" +
-                "   запрещены, заменяйте их пробелом.\n" +
-                "7. Не добавлять пояснений, комментариев, markdown — только файлы и только пары.\n" +
-                "\n" +
-                "## Проверка перед сдачей\n" +
-                "\n" +
-                "* число строк в файлах ≤ числа строк в `strings.json`;\n" +
-                "* каждый ключ существует в `strings.json` (нет опечаток в левой части);\n" +
-                "* число `{...}` и `<...>` слева и справа совпадает по типам;\n" +
-                "* кодировка UTF-8 без BOM, переводы строк LF или CRLF — допустимо и то и другое.\n" +
-                "\n" +
-                "## Как это будет применено\n" +
-                "\n" +
-                "Архив импортируется в приложение MTGA RU кнопкой «Загрузить перевод»: строки читаются\n" +
-                "в память игры и подменяют английский текст на лету. Файлы игры не изменяются.\n" +
-                "Несколько архивов можно держать одновременно и переключаться между ними.\n";
+    /** Инструкция для LLM лежит отдельным .md в assets, чтобы её можно было править как текст. */
+    private String instructionsAsset() {
+        try {
+            InputStream in = ctx.getAssets().open("INSTRUCTIONS.md");
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+            in.close();
+            return new String(b.toByteArray(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "# Задание\n\nНе удалось прочитать INSTRUCTIONS.md из приложения: " + e.getMessage() + "\n";
+        }
     }
 }

@@ -277,6 +277,42 @@ public class RuServer {
                 } else {
                     send(s, 404, "text/plain; charset=utf-8", "нет архива".getBytes(StandardCharsets.UTF_8));
                 }
+            } else if ("POST".equals(method) && "/validate".equals(route)) {
+                runJob("проверка перевода", new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            java.util.Map<String, String> kinds = export.kindIndex();
+                            org.json.JSONObject o = new org.json.JSONObject(store.activeJson());
+                            java.util.Map<String, String> pairs = new java.util.LinkedHashMap<String, String>();
+                            java.util.Iterator<String> it = o.keys();
+                            while (it.hasNext()) {
+                                String k = it.next();
+                                pairs.put(k, o.optString(k, ""));
+                            }
+                            Rules.Report rep = new Rules.Report();
+                            rep.total = pairs.size();
+                            int n = 0;
+                            for (java.util.Map.Entry<String, String> e : pairs.entrySet()) {
+                                String kind = kinds.get(e.getKey());
+                                if (kind == null) kind = "ui";
+                                Rules.Verdict v = Rules.check(kind + ":" + (n++), e.getKey(), e.getValue());
+                                if (v.ok) rep.ok++;
+                                else {
+                                    Integer was = rep.reasons.get(v.reason);
+                                    rep.reasons.put(v.reason, was == null ? 1 : was + 1);
+                                    if (rep.samples.size() < 5) {
+                                        rep.samples.add(e.getKey() + " → " + e.getValue() + " (" + v.reason + ")");
+                                    }
+                                }
+                            }
+                            exportNotice = "проверка активного перевода: " + rep.text();
+                        } catch (Exception e) {
+                            exportNotice = "проверка не удалась: " + e.getMessage();
+                        }
+                    }
+                });
+                redirectTo(s, "/?job=1");
             } else if ("POST".equals(method) && "/delete".equals(route)) {
                 store.delete(form(body).get("name"));
                 redirect(s);
@@ -311,7 +347,9 @@ public class RuServer {
                 PackStore.Info info = store.save(p.filename, p.data);
                 store.setActive(info.slug);
                 cachedStatus = null;
-                message = "загружено: " + info.name + " (" + info.pairs + " пар)";
+                message = "загружено: " + info.name + " — принято " + info.pairs + " пар"
+                        + (info.rejected > 0 ? ", отклонено валидатором " + info.rejected : "");
+                if (info.rejected > 0) message = message + "\n" + info.report;
             } catch (Exception e) {
                 message = "ошибка разбора: " + e.getMessage();
             }
@@ -452,6 +490,10 @@ public class RuServer {
         b.append("<div class=muted style='margin:8px 0'>zip с <code>Text/*.txt</code> или один <code>.txt</code> в формате «английский=русский»</div>");
         b.append("<button>Загрузить</button></div></form>");
 
+        b.append("<h2>Проверка</h2><div class=card><div class=muted>Прогоняет активный перевод через валидатор: ")
+                .append("плейсхолдеры, теги, символы маны, рамка карты, кириллица.</div>")
+                .append("<form method=post action=/validate><button>Проверить активный перевод</button></form></div>");
+
         List<PackStore.Info> packs = store.list();
         if (!packs.isEmpty()) {
             b.append("<h2>Переводы на устройстве</h2><div class=card><table>");
@@ -462,7 +504,8 @@ public class RuServer {
                 if (isActive) b.append("<span style=\"color:#e0c050\">★</span> ");
                 b.append("<b>").append(esc(p.name)).append("</b>");
                 if (isActive) b.append(" <span class=ok>· по умолчанию</span>");
-                b.append("<div class=muted>").append(p.pairs).append(" пар · ")
+                b.append("<div class=muted>").append(p.pairs).append(" пар")
+                        .append(p.rejected > 0 ? " · отклонено " + p.rejected : "").append(" · ")
                         .append(p.kbytes()).append(" КБ · ").append(dateStr(p.time)).append("</div></td><td class=act>");
                 if (!isActive) {
                     b.append("<form method=post action=/select style='display:inline'>");
