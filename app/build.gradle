@@ -10,8 +10,8 @@ android {
         applicationId 'cz.davnozdu.mtgaru'
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName "0.1-test"
+        versionCode 2
+        versionName "0.2-test"
     }
 
     compileOptions {
@@ -19,9 +19,20 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    signingConfigs {
+        // Стабильный тестовый ключ, чтобы обновления APK ставились поверх без удаления.
+        debug {
+            storeFile file('keystore/debug.p12')
+            storePassword 'mtgaru'
+            keyAlias 'mtgaru'
+            keyPassword 'mtgaru'
+        }
+    }
+
     buildTypes {
         debug {
             minifyEnabled false
+            signingConfig signingConfigs.debug
         }
         release {
             minifyEnabled false
