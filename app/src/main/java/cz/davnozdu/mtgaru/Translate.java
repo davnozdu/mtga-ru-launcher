@@ -277,11 +277,11 @@ public class Translate {
                 ru = ru.replace('\n', ' ').replace('\r', ' ').trim();
                 if (!compatible(en, ru)) {
                     state.failed++;
-                    add(label + ": отброшено (разметка не совпала): " + short(en));
+                    add(label + ": отброшено (разметка не совпала): " + cut(en));
                     continue;
                 }
                 if (id.startsWith("text:") && ru.length() > en.length() * 1.3 + 10) {
-                    add(label + ": длинно (" + en.length() + "→" + ru.length() + "), проверьте рамку: " + short(en));
+                    add(label + ": длинно (" + en.length() + "→" + ru.length() + "), проверьте рамку: " + cut(en));
                 }
                 done.put(id, ru);
                 state.done++;
@@ -341,7 +341,7 @@ public class Translate {
         return false;
     }
 
-    private static String short(String s) {
+    private static String cut(String s) {
         return s.length() > 60 ? s.substring(0, 60) + "…" : s;
     }
 
