@@ -55,7 +55,8 @@ collect
 # канал запросов: появление файла db-request
 (
   while true; do
-    inotifyd - "$APPDIR" 2>/dev/null | while read -r ev file rest; do
+    # вывод inotifyd: "<событие>\t<каталог>\t<файл>"
+    inotifyd - "$APPDIR" 2>/dev/null | while IFS="$(printf '\t')" read -r ev dir file; do
       case "$file" in db-request) collect ;; esac
     done
     sleep 5
