@@ -360,7 +360,8 @@ public class Translate {
     private static String userMessage(List<String> batch, Map<String, String> missing) {
         StringBuilder b = new StringBuilder(
                 "Переведи строки клиента MTG Arena. У каждой строки есть kind (тип) и max (предел символов).\n"
-              + "Верни только JSON-объект: ключи — те же id, значения — перевод строкой. Без пояснений.\n");
+              + "Верни только JSON-объект: ключи — те же id, значения — перевод строкой. Без пояснений.\n"
+              + "{\n");
         for (int i = 0; i < batch.size(); i++) {
             String id = batch.get(i);
             if (i > 0) b.append(",\n");
@@ -394,7 +395,8 @@ public class Translate {
                          Map<String, String> done) {
         StringBuilder b = new StringBuilder(
                 "Эти переводы не помещаются в рамку карты MTG Arena. Сократи каждый до max символов,\n"
-              + "сохранив весь смысл и разметку. Верни только JSON-объект с теми же ключами.\n");
+              + "сохранив весь смысл и разметку. Верни только JSON-объект с теми же ключами.\n"
+              + "{\n");
         for (int i = 0; i < ids.size(); i++) {
             String id = ids.get(i);
             if (i > 0) b.append(",\n");
