@@ -117,6 +117,19 @@ public class Llm {
 
     /** Один запрос к чату, возвращает содержимое ответа. */
     public String chat(String system, String user, int maxTokens) throws IOException {
+        try {
+            return chatOnce(system, user, maxTokens);
+        } catch (IOException e) {
+            String m = String.valueOf(e.getMessage());
+            if (m.contains("reasoning") && maxTokens < 32768) {
+                // модель ушла в размышления — даём больше места и пробуем ещё раз
+                return chatOnce(system, user, Math.min(32768, maxTokens * 2));
+            }
+            throw e;
+        }
+    }
+
+    private String chatOnce(String system, String user, int maxTokens) throws IOException {
         JSONObject req = new JSONObject();
         try {
             req.put("model", model());
