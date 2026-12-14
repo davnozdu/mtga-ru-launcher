@@ -47,7 +47,9 @@ public final class Rules {
     public static int budget(String id, String en) {
         if (en == null) return 40;
         int visLen = visible(en).length();
-        if (id.startsWith("name:")) return Math.max(16, Math.min(40, visLen + 4));
+        // русские названия карт обычно в 1.5–2 раза длиннее английских («Raging Redcap» →
+        // «Неистовый красношапочник»); заголовок в игре ужимает режим умещения
+        if (id.startsWith("name:")) return Math.max(20, Math.min(50, (int) Math.round(visLen * 1.8) + 4));
         if (id.startsWith("text:")) {
             int byOriginal = (int) Math.round(visLen * 1.15) + 4;
             int frame = CARD_LINES * CARD_WIDTH;
