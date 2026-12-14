@@ -68,6 +68,8 @@ public class Translate {
     public volatile int threads = 1;
     public static final int MAX_THREADS = 4;
     private volatile boolean fromScratch = false;
+    private static final long SAVE_EVERY_MS = 15000;
+    private long lastSave = 0;   // под lock
     /** Продолжение задачи, прерванной убийством процесса: прогресс не сбрасывается. */
     private volatile boolean resuming = false;
     private static final int MAX_RESUMES = 3;
@@ -334,6 +336,10 @@ public class Translate {
         translate(ui, missing, done, BATCH_SHORT, "интерфейс");
         translate(names, missing, done, BATCH_SHORT, "имена карт");
         translate(texts, missing, done, BATCH_LONG, "тексты карт");
+        synchronized (lock) {           // последняя запись прогресса — без ограничения частоты
+            save(progressFile(), done);
+            saveSet(keepFile(), keepEnglish);
+        }
 
         if (fromScratch && cancel) {
             add("отменено в режиме «с нуля» — активный перевод не заменён (прогресс сохранён)");
@@ -555,8 +561,14 @@ public class Translate {
                     state.done++;
                 }
             }
-            save(progressFile(), done);
-            saveSet(keepFile(), keepEnglish);
+            // весь файл прогресса (до нескольких МБ) переписывался после каждой пачки из 12 строк —
+            // гигабайты записи на флеш за прогон. Теперь не чаще раза в 15 с; в конце — всегда
+            long now = System.currentTimeMillis();
+            if (now - lastSave >= SAVE_EVERY_MS) {
+                lastSave = now;
+                save(progressFile(), done);
+                saveSet(keepFile(), keepEnglish);
+            }
             state.phase = label + ": " + state.done + "/" + state.total;
         }
     }

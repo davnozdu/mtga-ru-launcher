@@ -107,10 +107,10 @@ const REGEX = [
 const memo = new Map();
 function translate(src) {
   if (typeof src !== 'string' || src.length === 0 || src.length > CFG.maxLen) return null;
+  const known = memo.get(src);                          // чаще всего строка уже встречалась
+  if (known !== undefined) return known;
   if (!LATIN.test(src)) return null;                    // числа, таймеры, значки — мимо регулярок
   if (CYR.test(src)) return null;                       // уже русский
-  const known = memo.get(src);
-  if (known !== undefined) return known;
   let out = Object.prototype.hasOwnProperty.call(EX, src) ? EX[src] : undefined;
   if (out === undefined) out = NM[normKey(src)];
   if (out === undefined) {

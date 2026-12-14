@@ -138,6 +138,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (web != null) {
+            web.onResume();
+            web.resumeTimers();
+        }
         Fgs.visible = true;
         Fgs.start(this);
         Intent confirm = Updater.pendingConfirm;
@@ -155,6 +159,12 @@ public class MainActivity extends Activity {
         Fgs.visible = false;
         // свернули без фоновой работы — уведомление службы не нужно
         Fgs.stopIfIdle(this);
+        // страница опрашивает прогресс раз в 2.5 с; в фоне (экран выключен, приложение свёрнуто)
+        // это лишь будит процесс — ставим WebView и его таймеры на паузу
+        if (web != null) {
+            web.onPause();
+            web.pauseTimers();
+        }
         super.onPause();
     }
 
