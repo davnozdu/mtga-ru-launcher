@@ -95,9 +95,7 @@ public class Llm {
     public List<String> models() throws IOException {
         HttpURLConnection c = open(base() + "/models", "GET");
         int code = c.getResponseCode();
-        android.util.Log.i("MTGARU", "ответ HTTP " + code + " через " + (System.currentTimeMillis() - t0) + " мс");
         String body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
-        android.util.Log.i("MTGARU", "прочитано " + body.length() + " симв.");
         c.disconnect();
         if (code >= 400) throw new IOException("HTTP " + code + ": " + shortText(body));
         List<String> out = new ArrayList<>();

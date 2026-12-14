@@ -77,6 +77,30 @@ public final class Rules {
         return lines(ru, CARD_WIDTH) <= allowed + 1;
     }
 
+    /* ------------------------------------------------------------ что не переводим */
+
+    /** Юридические тексты и прочая машинная вода: не переводим и не показываем как «непереведённое». */
+    private static final String[] JUNK = {
+            "terms of service", "terms and conditions", "privacy policy", "privacy notice",
+            "end user license", "eula", "code of conduct", "terms of use", "cookie policy",
+            "by clicking", "by using the service", "you agree", "governing law", "arbitration",
+            "class action", "waive any right", "collect information about you", "personal data",
+            "all rights reserved", "subject to change", "without notice"
+    };
+
+    public static boolean skip(String en) {
+        if (en == null) return true;
+        String t = en.trim();
+        if (t.length() < 2) return true;
+        if (t.length() > 600) return true;                 // простыни — не наш случай
+        if (t.indexOf("http://") >= 0 || t.indexOf("https://") >= 0) return true;
+        String low = t.toLowerCase(Locale.US);
+        for (int i = 0; i < JUNK.length; i++) {
+            if (low.contains(JUNK[i])) return true;
+        }
+        return false;
+    }
+
     /* ------------------------------------------------------------ проверка пары */
 
     public static Verdict check(String id, String en, String ru) {

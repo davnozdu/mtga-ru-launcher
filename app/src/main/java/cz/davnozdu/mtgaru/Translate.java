@@ -277,9 +277,8 @@ public class Translate {
                     state.skipped++;
                     continue;
                 }
-                if (en.length() > 1200) {          // гигантские тексты (юридические) в общий поток не берём
+                if (Rules.skip(en)) {              // юридические тексты, ссылки и простыни не переводим
                     state.skipped++;
-                    add(label + ": пропущена очень длинная строка (" + en.length() + " симв.)");
                     continue;
                 }
                 batch.add(id);
