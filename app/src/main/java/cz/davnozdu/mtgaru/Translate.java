@@ -19,8 +19,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 /**
  * Машинный перевод прямо на телефоне: берёт непереведённые строки из баз игры,
@@ -187,6 +185,10 @@ public class Translate {
         add("— старт: " + llm.base() + " / " + llm.model());
 
         refreshDbs();
+        if (cancel) {
+            add("остановлено до начала перевода");
+            return;
+        }
 
         add(fromScratch ? "режим: всё с нуля" : "режим: только то, чего нет в текущем переводе");
         Map<String, String> missing;
@@ -232,7 +234,11 @@ public class Translate {
         translate(names, missing, done, BATCH_SHORT, "имена карт");
         translate(texts, missing, done, BATCH_LONG, "тексты карт");
 
-        state.phase = "собираю архив";
+        if (fromScratch && cancel) {
+            add("отменено в режиме «с нуля» — активный перевод не заменён (прогресс сохранён)");
+            return;
+        }
+        state.phase = "собираю пак";
         state.pack = buildPackMerged(done, missing, fromScratch);
         state.phase = state.pack.isEmpty() ? "перевод не собрался" : "готово: перевод обновлён";
         add("готово, активный пак: " + state.pack);
@@ -242,24 +248,28 @@ public class Translate {
     private void refreshDbs() {
         Module module = new Module(ctx);
         File dir = module.dbDir();
-        File[] old = dir.listFiles();
-        if (old != null) {
-            for (int i = 0; i < old.length; i++) old[i].delete();
-        }
+        File ui = new File(dir, "Raw_ClientLocalization.mtga");
+        File cards = new File(dir, "Raw_CardDatabase.mtga");
+        File statusFile = new File(module.ext(), "module-status");
+        long prevStatusTs = statusFile.exists() ? statusFile.lastModified() : 0L;
+        long prevUiTs = ui.exists() ? ui.lastModified() : 0L;
+        long prevCardsTs = cards.exists() ? cards.lastModified() : 0L;
+
         state.phase = "прошу модуль скопировать базы игры";
         module.requestDbs();
         long deadline = System.currentTimeMillis() + 180000L;
         while (System.currentTimeMillis() < deadline && !cancel) {
-            File ui = new File(dir, "Raw_ClientLocalization.mtga");
-            File cards = new File(dir, "Raw_CardDatabase.mtga");
-            if (ui.exists() && ui.length() > 1024 && cards.exists() && cards.length() > 1024) {
+            boolean statusUpdated = statusFile.exists() && statusFile.lastModified() > prevStatusTs;
+            boolean filesUpdated = ui.exists() && ui.length() > 1024 && cards.exists() && cards.length() > 1024
+                    && (ui.lastModified() > prevUiTs || cards.lastModified() > prevCardsTs || statusUpdated);
+            if (filesUpdated) {
                 add("базы игры обновлены: " + (ui.length() / 1024 / 1024) + " МБ и "
                         + (cards.length() / 1024 / 1024) + " МБ");
                 return;
             }
             sleep(2000);
         }
-        add("базы не пришли за 3 минуты — беру те, что есть");
+        if (!cancel) add("базы не обновились за 3 минуты — беру те, что есть");
     }
 
     /**
@@ -348,7 +358,9 @@ public class Translate {
             }
         }
         if (answer == null) {
-            state.failed += batch.size();
+            synchronized (lock) {
+                state.failed += batch.size();
+            }
             if (state.error == null || state.error.isEmpty()) {
                 state.error = last == null ? "нет ответа" : last.getMessage();
             }
@@ -358,7 +370,9 @@ public class Translate {
 
         Map<String, String> got = parse(answer);
         if (got.isEmpty()) {
-            state.failed += batch.size();
+            synchronized (lock) {
+                state.failed += batch.size();
+            }
             add(label + ": ответ не разобрался как JSON, пачка пропущена (" + batch.size()
                     + " строк): " + cut(answer));
             return;
@@ -367,12 +381,13 @@ public class Translate {
         List<String> repair = new ArrayList<String>();
         Map<String, String> pending = new LinkedHashMap<String, String>();
         Map<String, String> accepted = new LinkedHashMap<String, String>();
+        int batchFailed = 0;
         for (int i = 0; i < batch.size(); i++) {
             String id = batch.get(i);
             String ru = got.get(id);
             String en = missing.get(id);
             if (ru == null || ru.trim().isEmpty()) {
-                state.failed++;
+                batchFailed++;
                 continue;
             }
             ru = ru.replace('\n', ' ').replace('\r', ' ').trim();
@@ -382,7 +397,7 @@ public class Translate {
                     repair.add(id);
                     pending.put(id, ru);
                 } else {
-                    state.failed++;
+                    batchFailed++;
                     add(label + ": отклонено — " + verdict.reason + ": " + cut(en));
                 }
                 continue;
@@ -392,16 +407,17 @@ public class Translate {
         if (!repair.isEmpty() && !cancel) {
             accepted.putAll(shorten(repair, pending, missing));
         }
+        for (String id : pending.keySet()) {
+            if (!accepted.containsKey(id)) {
+                batchFailed++;
+                add(label + ": не удалось уложить в рамку, пропущено: " + cut(missing.get(id)));
+            }
+        }
         synchronized (lock) {
+            state.failed += batchFailed;
             for (Map.Entry<String, String> e : accepted.entrySet()) {
                 if (!done.containsKey(e.getKey())) {
                     done.put(e.getKey(), e.getValue());
-                    state.done++;
-                }
-            }
-            for (Map.Entry<String, String> e : pending.entrySet()) {
-                if (!accepted.containsKey(e.getKey()) && !done.containsKey(e.getKey())) {
-                    done.put(e.getKey(), e.getValue());   // не уложился — берём как есть
                     state.done++;
                 }
             }
@@ -483,7 +499,7 @@ public class Translate {
     private static Map<String, String> parse(String answer) {
         Map<String, String> out = new LinkedHashMap<>();
         if (answer == null) return out;
-        int i = answer.indexOf('{');
+        int i = findJsonStart(answer);
         if (i < 0) return out;
         i++;
         while (i < answer.length()) {
@@ -513,6 +529,18 @@ public class Translate {
             if (!key.isEmpty() && !val.trim().isEmpty()) out.put(key, val);
         }
         return out;
+    }
+
+    /** Ищет '{', за которым после пробелов идёт ключ JSON в кавычках '"'. */
+    private static int findJsonStart(String s) {
+        int pos = 0;
+        while ((pos = s.indexOf('{', pos)) >= 0) {
+            int j = pos + 1;
+            while (j < s.length() && Character.isWhitespace(s.charAt(j))) j++;
+            if (j < s.length() && s.charAt(j) == '"') return pos;
+            pos++;
+        }
+        return -1;
     }
 
     /** Индекс закрывающей кавычки с учётом экранирования; -1 если строка не закончилась. */
@@ -553,6 +581,8 @@ public class Translate {
                         } catch (Exception e) {
                             b.append("\\u");
                         }
+                    } else {
+                        b.append("\\u");
                     }
                     break;
                 default: b.append(n);
@@ -595,7 +625,7 @@ public class Translate {
 
     /* --------------------------------------------------------------- пак из перевода */
 
-    /** Собирает zip из активного перевода плюс новые пары и делает его активным. */
+    /** Собирает пак из активного перевода плюс новые пары и делает его активным. */
     public String buildPackMerged(Map<String, String> done, Map<String, String> english, boolean fresh) {
         if (done.isEmpty()) return "";
 
@@ -607,7 +637,8 @@ public class Translate {
                 Iterator<String> it = o.keys();
                 while (it.hasNext()) {
                     String k = it.next();
-                    if (k.indexOf('=') < 0 && k.indexOf('\n') < 0) pairs.put(k, o.optString(k, ""));
+                    String v = o.optString(k, "");
+                    if (!k.isEmpty() && !v.isEmpty()) pairs.put(k, v);
                 }
             } catch (Exception e) {
                 add("старый перевод не прочитался: " + e.getMessage());
@@ -621,22 +652,9 @@ public class Translate {
         }
         add("пар было " + before + ", стало " + pairs.size());
 
-        Map<String, Map<String, String>> byKind = new LinkedHashMap<>();
-        byKind.put("ui", new LinkedHashMap<String, String>());
-        byKind.put("name", new LinkedHashMap<String, String>());
-        byKind.put("text", new LinkedHashMap<String, String>());
-
-        List<String> need = new ArrayList<>();
-        for (Map.Entry<String, String> e : done.entrySet()) need.add(e.getKey());
-
-        for (Map.Entry<String, String> e : pairs.entrySet()) {
-            byKind.get("ui").put(e.getKey(), e.getValue());
-        }
-
         try {
-            byte[] zip = zip(byKind);
-            String name = (fresh ? "ru-full-" : "ru-") + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(new Date()) + ".zip";
-            PackStore.Info info = store.save(name, zip);
+            String name = (fresh ? "ru-full-" : "ru-") + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(new Date());
+            PackStore.Info info = store.savePairs(name, pairs);
             store.setActive(info.slug);
             add("пак " + info.name + " · " + info.pairs + " пар · активен");
             return info.slug;
@@ -646,84 +664,16 @@ public class Translate {
         }
     }
 
-    /** Старая сборка: только из файла прогресса. */
-    public String buildPack() {
-        File f = progressFile();
-        if (!f.exists()) return "";
-        Map<String, String> done = load(f);
-        if (done.isEmpty()) return "";
-
-        Map<String, Map<String, String>> byKind = new LinkedHashMap<>();
-        byKind.put("ui", new LinkedHashMap<String, String>());
-        byKind.put("name", new LinkedHashMap<String, String>());
-        byKind.put("text", new LinkedHashMap<String, String>());
-
-        List<String> need = new ArrayList<>();
-        for (Map.Entry<String, String> e : done.entrySet()) need.add(e.getKey());
-        Map<String, String> english = new LinkedHashMap<>();
-        try {
-            Map<String, String> missing = export.missing(store);
-            english.putAll(missing);
-        } catch (IOException ignored) {
-        }
-
-        for (Map.Entry<String, String> e : done.entrySet()) {
-            String id = e.getKey();
-            String kind = id.substring(0, id.indexOf(':'));
-            String en = english.get(id);
-            if (en == null) continue; // строки уже нет в базе игры — не тащим мусор
-            Map<String, String> target = byKind.get(kind);
-            if (target != null) target.put(en, e.getValue());
-        }
-
-        try {
-            byte[] zip = zip(byKind);
-            String name = "llm-" + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(new Date()) + ".zip";
-            PackStore.Info info = store.save(name, zip);
-            add("собран пак " + info.name + " · " + info.pairs + " пар");
-            return info.slug;
-        } catch (IOException e) {
-            state.error = "пак не собрался: " + e.getMessage();
-            add(state.error);
-            return "";
-        }
-    }
-
-    private static byte[] zip(Map<String, Map<String, String>> byKind) throws IOException {
-        ByteArrayOutputStream buf = new ByteArrayOutputStream();
-        ZipOutputStream zos = new ZipOutputStream(buf);
-        String[] names = {"Интерфейс.txt", "Card names.txt", "Card text.txt"};
-        String[] keys = {"ui", "name", "text"};
-        for (int i = 0; i < keys.length; i++) {
-            Map<String, String> m = byKind.get(keys[i]);
-            if (m == null || m.isEmpty()) continue;
-            StringBuilder b = new StringBuilder();
-            for (Map.Entry<String, String> e : m.entrySet()) {
-                String k = e.getKey().replace('\n', ' ');
-                String v = e.getValue().replace('\n', ' ');
-                if (k.indexOf('=') >= 0 || v.indexOf('=') >= 0) continue;   // .=txt неразбираем
-                b.append(k).append('=').append(v).append('\n');
-            }
-            zos.putNextEntry(new ZipEntry("Text/" + names[i]));
-            zos.write(b.toString().getBytes(StandardCharsets.UTF_8));
-            zos.closeEntry();
-        }
-        zos.close();
-        return buf.toByteArray();
-    }
-
     /* --------------------------------------------------------------- файл прогресса */
 
     private static Map<String, String> load(File f) {
         Map<String, String> out = new LinkedHashMap<>();
         if (!f.exists()) return out;
-        try {
-            FileInputStream in = new FileInputStream(f);
+        try (FileInputStream in = new FileInputStream(f)) {
             ByteArrayOutputStream b = new ByteArrayOutputStream();
             byte[] buf = new byte[65536];
             int n;
             while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-            in.close();
             JSONObject o = new JSONObject(new String(b.toByteArray(), StandardCharsets.UTF_8));
             Iterator<String> it = o.keys();
             while (it.hasNext()) {
@@ -739,10 +689,19 @@ public class Translate {
         try {
             JSONObject o = new JSONObject();
             for (Map.Entry<String, String> e : data.entrySet()) o.put(e.getKey(), e.getValue());
-            FileOutputStream out = new FileOutputStream(f);
-            out.write(o.toString().getBytes(StandardCharsets.UTF_8));
-            out.flush();
-            out.close();
+            byte[] bytes = o.toString().getBytes(StandardCharsets.UTF_8);
+            File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(bytes);
+                out.flush();
+            }
+            if (!tmp.renameTo(f)) {
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write(bytes);
+                    out.flush();
+                }
+                tmp.delete();
+            }
         } catch (Exception ignored) {
         }
     }
