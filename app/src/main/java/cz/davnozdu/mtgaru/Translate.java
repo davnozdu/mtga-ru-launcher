@@ -267,6 +267,8 @@ public class Translate {
             }
 
             Map<String, String> got = parse(answer);
+            List<String> repair = new ArrayList<>();
+            Map<String, String> pending = new LinkedHashMap<>();
             for (String id : batch) {
                 String ru = got.get(id);
                 String en = missing.get(id);
@@ -280,11 +282,22 @@ public class Translate {
                     add(label + ": отброшено (разметка не совпала): " + cut(en));
                     continue;
                 }
-                if (id.startsWith("text:") && ru.length() > en.length() * 1.3 + 10) {
-                    add(label + ": длинно (" + en.length() + "→" + ru.length() + "), проверьте рамку: " + cut(en));
+                if (!fits(id, en, ru)) {
+                    repair.add(id);
+                    pending.put(id, ru);
+                    continue;
                 }
                 done.put(id, ru);
                 state.done++;
+            }
+            if (!repair.isEmpty() && !cancel) {
+                shorten(repair, pending, missing, done);
+            }
+            for (Map.Entry<String, String> e : pending.entrySet()) {
+                if (!done.containsKey(e.getKey())) {
+                    done.put(e.getKey(), e.getValue());   // не уложился — берём как есть, но помечаем
+                    state.done++;
+                }
             }
             save(progressFile(), done);
             state.phase = label + ": " + state.done + "/" + state.total;
@@ -293,13 +306,107 @@ public class Translate {
     }
 
     private static String userMessage(List<String> batch, Map<String, String> missing) {
-        StringBuilder b = new StringBuilder("Переведи строки. Ответ — только JSON-объект, ключи сохранить как есть:\n{");
+        StringBuilder b = new StringBuilder(
+                "Переведи строки клиента MTG Arena. В каждой строке есть kind (тип) и max (предел символов).\n"
+              + "Ответ — только JSON-объект вида {\"<id>\":\"<перевод>\"}, ключи сохранить как есть.\n{\n");
         for (int i = 0; i < batch.size(); i++) {
             String id = batch.get(i);
-            if (i > 0) b.append(',');
-            b.append('\n').append('"').append(id).append("\":\"").append(esc(missing.get(id))).append('"');
+            if (i > 0) b.append(",\n");
+            b.append('"').append(id).append("\":{\"kind\":\"").append(kindOf(id))
+                    .append("\",\"max\":").append(budget(id, missing.get(id)))
+                    .append(",\"en\":\"").append(esc(missing.get(id))).append("\"}");
         }
         return b.append("\n}").toString();
+    }
+
+    private static String kindOf(String id) {
+        if (id.startsWith("name:")) return "название карты";
+        if (id.startsWith("text:")) return "правила карты";
+        return "интерфейс";
+    }
+
+    /**
+     * Бюджет символов. Для правил карты — рамка MTG Arena: 3 строки по 38 символов,
+     * но не длиннее оригинала более чем на 10% (английский текст уже влезает в рамку).
+     */
+    static int budget(String id, String en) {
+        if (en == null) return 40;
+        if (id.startsWith("name:")) return Math.max(16, Math.min(40, en.length() + 4));
+        if (id.startsWith("text:")) {
+            int byOriginal = (int) Math.round(en.length() * 1.1) + 4;
+            return Math.min(byOriginal, 3 * 38);
+        }
+        return Math.max(8, en.length() + 8);
+    }
+
+    /** Сколько строк займёт текст при переносе по словам в рамке шириной width. */
+    static int lines(String s, int width) {
+        if (s == null || s.isEmpty()) return 0;
+        int lines = 1, cur = 0;
+        String[] words = s.split(" ");
+        for (int i = 0; i < words.length; i++) {
+            int w = words[i].length();
+            if (cur == 0) {
+                cur = w;
+                while (cur > width) {
+                    lines++;
+                    cur -= width;
+                }
+            } else if (cur + 1 + w <= width) {
+                cur += 1 + w;
+            } else {
+                lines++;
+                cur = w;
+                while (cur > width) {
+                    lines++;
+                    cur -= width;
+                }
+            }
+        }
+        return lines;
+    }
+
+    /** Влезает ли перевод в рамку: и по символам, и по числу строк. */
+    static boolean fits(String id, String en, String ru) {
+        if (id.startsWith("ui:")) return true;
+        if (ru.length() > budget(id, en) + 2) return false;
+        if (!id.startsWith("text:")) return true;
+        int allowed = Math.max(3, lines(en, 38));
+        return lines(ru, 38) <= allowed + 1;
+    }
+
+    /** Второй проход для строк, не влезших в рамку: просим сократить под budget. */
+    private void shorten(List<String> ids, Map<String, String> pending, Map<String, String> missing,
+                         Map<String, String> done) {
+        StringBuilder b = new StringBuilder(
+                "Эти переводы не помещаются в рамку карты MTG Arena. Сократи каждый до max символов,\n"
+              + "сохранив весь смысл и разметку. Ответ — только JSON {\"<id>\":\"<перевод>\"}.\n{\n");
+        for (int i = 0; i < ids.size(); i++) {
+            String id = ids.get(i);
+            if (i > 0) b.append(",\n");
+            b.append('"').append(id).append("\":{\"max\":").append(budget(id, missing.get(id)))
+                    .append(",\"en\":\"").append(esc(missing.get(id)))
+                    .append("\",\"prev\":\"").append(esc(pending.get(id))).append("\"}");
+        }
+        b.append("\n}");
+        String answer;
+        try {
+            answer = llm.chat(llm.prompt(), b.toString(), 3072);
+        } catch (IOException e) {
+            add("сокращение не удалось: " + e.getMessage());
+            return;
+        }
+        Map<String, String> got = parse(answer);
+        int fixed = 0;
+        for (String id : ids) {
+            String ru = got.get(id);
+            if (ru == null || ru.trim().isEmpty()) continue;
+            ru = ru.replace('\n', ' ').replace('\r', ' ').trim();
+            if (!compatible(missing.get(id), ru)) continue;
+            pending.put(id, ru);
+            if (fits(id, missing.get(id), ru)) fixed++;
+        }
+        add("сокращено под рамку: " + fixed + " из " + ids.size());
     }
 
     private static Map<String, String> parse(String answer) {
