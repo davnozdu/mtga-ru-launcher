@@ -95,7 +95,9 @@ public class Llm {
     public List<String> models() throws IOException {
         HttpURLConnection c = open(base() + "/models", "GET");
         int code = c.getResponseCode();
+        android.util.Log.i("MTGARU", "ответ HTTP " + code + " через " + (System.currentTimeMillis() - t0) + " мс");
         String body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+        android.util.Log.i("MTGARU", "прочитано " + body.length() + " симв.");
         c.disconnect();
         if (code >= 400) throw new IOException("HTTP " + code + ": " + shortText(body));
         List<String> out = new ArrayList<>();
@@ -150,13 +152,18 @@ public class Llm {
         byte[] payload = req.toString().getBytes(StandardCharsets.UTF_8);
         // без длины HttpURLConnection шлёт тело чанками, и сервер на большом теле может зависнуть
         c.setFixedLengthStreamingMode(payload.length);
+        android.util.Log.i("MTGARU", "POST " + base() + " bytes=" + payload.length + " model=" + model());
+        long t0 = System.currentTimeMillis();
         OutputStream os = c.getOutputStream();
         os.write(payload);
         os.flush();
         os.close();
+        android.util.Log.i("MTGARU", "тело отправлено за " + (System.currentTimeMillis() - t0) + " мс");
 
         int code = c.getResponseCode();
+        android.util.Log.i("MTGARU", "ответ HTTP " + code + " через " + (System.currentTimeMillis() - t0) + " мс");
         String body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+        android.util.Log.i("MTGARU", "прочитано " + body.length() + " симв.");
         c.disconnect();
         if (code >= 400) throw new IOException("HTTP " + code + ": " + shortText(body));
         try {
