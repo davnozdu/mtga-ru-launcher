@@ -119,7 +119,11 @@ public class PackStore {
 
         File dir = new File(root, slug);
         org.json.JSONObject o = new org.json.JSONObject(activeJson());
-        o.put(en, ru.trim());
+        try {
+            o.put(en, ru.trim());
+        } catch (org.json.JSONException e) {
+            throw new IOException("не записалось: " + e.getMessage());
+        }
         write(new File(dir, "pack.json"), o.toString().getBytes(StandardCharsets.UTF_8));
 
         org.json.JSONObject meta = new org.json.JSONObject();
@@ -141,6 +145,11 @@ public class PackStore {
         File dir = new File(root, slug);
         org.json.JSONObject o = new org.json.JSONObject(activeJson());
         o.remove(en);
+        try {
+            o.put("", "");
+            o.remove("");
+        } catch (org.json.JSONException ignored) {
+        }
         write(new File(dir, "pack.json"), o.toString().getBytes(StandardCharsets.UTF_8));
         Info info = readMeta(dir);
         org.json.JSONObject meta = new org.json.JSONObject();

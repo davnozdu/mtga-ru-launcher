@@ -317,7 +317,7 @@ public class RuServer {
                 redirectTo(s, "/?job=1");
             } else if ("GET".equals(method) && "/cards".equals(route)) {
                 send(s, 200, "text/html; charset=utf-8",
-                        pageCards(form(query), null).getBytes(StandardCharsets.UTF_8));
+                        pageCards(parseQuery(query), null).getBytes(StandardCharsets.UTF_8));
             } else if ("POST".equals(method) && "/pair_save".equals(route)) {
                 Map<String, String> f = form(body);
                 String msg;
@@ -755,6 +755,18 @@ public class RuServer {
         String name;
         String filename;
         byte[] data;
+    }
+
+    private static Map<String, String> parseQuery(String query) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (query == null || query.isEmpty()) return out;
+        String[] pairs = query.split("&");
+        for (int i = 0; i < pairs.length; i++) {
+            int eq = pairs[i].indexOf('=');
+            if (eq <= 0) continue;
+            out.put(urlDecode(pairs[i].substring(0, eq)), urlDecode(pairs[i].substring(eq + 1)));
+        }
+        return out;
     }
 
     private static Map<String, String> form(byte[] body) {
