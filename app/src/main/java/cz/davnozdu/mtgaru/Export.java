@@ -153,7 +153,7 @@ public class Export {
                 meta.put("strings", strings.size());
             } catch (Exception ignored) {
             }
-            zos.write(meta.toString(2).getBytes(StandardCharsets.UTF_8));
+            zos.write(meta.toString().getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
         } finally {
             zos.close();
