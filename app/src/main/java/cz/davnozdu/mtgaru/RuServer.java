@@ -221,6 +221,9 @@ public class RuServer {
                 });
                 redirectTo(s, "/?job=1");
             } else if ("POST".equals(method) && "/update".equals(route)) {
+                Map<String, String> f = form(body);
+                translate.setScope(f.containsKey("kind_ui"), f.containsKey("kind_names"),
+                        f.containsKey("kind_texts"));
                 if (!translate.state.running) {
                     if (!translate.start()) llmNotice = translate.state.error;
                 }
@@ -439,11 +442,22 @@ public class RuServer {
         b.append("<div class=muted style='margin-bottom:8px'>Вышло обновление игры — нажмите одну кнопку. ")
                 .append("Приложение попросит модуль заново скопировать базы, найдёт новые строки, переведёт их через нейросеть, ")
                 .append("соберёт архив вместе со старым переводом и сделает его активным. Компьютер не нужен.</div>");
+        b.append("<form method=post action=/update>");
+        b.append("<div class=row style='margin-bottom:8px'>");
+        b.append("<label style='margin:0'><input type=checkbox name=kind_ui")
+                .append(translate.doUi ? " checked" : "").append("> интерфейс (меню)</label>");
+        b.append("<label style='margin:0'><input type=checkbox name=kind_names")
+                .append(translate.doNames ? " checked" : "").append("> названия карт</label>");
+        b.append("<label style='margin:0'><input type=checkbox name=kind_texts")
+                .append(translate.doTexts ? " checked" : "").append("> описания карт</label>");
+        b.append("</div>");
+        b.append("<div class=muted style='margin-bottom:8px'>По умолчанию отмечено всё. Если нужно перевести только часть — снимите лишние галочки.</div>");
         if (ts.running) {
-            b.append("<form method=post action=/update_stop><button class=big style='background:#7d2f2f'>Остановить</button></form>");
+            b.append("<button class=big style='background:#7d2f2f' formaction=/update_stop>Остановить</button>");
         } else {
-            b.append("<form method=post action=/update><button class=big>Обновить перевод одной кнопкой</button></form>");
+            b.append("<button class=big>Обновить перевод одной кнопкой</button>");
         }
+        b.append("</form>");
         b.append("<div id=ph class=muted style='margin-top:10px'>").append(esc(ts.phase)).append("</div>");
         b.append("<div class=bar><i id=pb style='width:").append(ts.total > 0 ? (100 * ts.done / ts.total) : 0).append("%'></i></div>");
         b.append("<div id=pc class=muted>");

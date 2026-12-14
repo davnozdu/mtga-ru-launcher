@@ -59,11 +59,29 @@ public class Translate {
 
     public final State state = new State();
 
+    /* что переводить: по умолчанию всё, выбор запоминается */
+    private final android.content.SharedPreferences prefs;
+    public volatile boolean doUi = true;
+    public volatile boolean doNames = true;
+    public volatile boolean doTexts = true;
+
     public Translate(Context context, PackStore store) {
         this.ctx = context.getApplicationContext();
         this.llm = new Llm(this.ctx);
         this.export = new Export(this.ctx);
         this.store = store;
+        this.prefs = this.ctx.getSharedPreferences("job", android.content.Context.MODE_PRIVATE);
+        doUi = prefs.getBoolean("ui", true);
+        doNames = prefs.getBoolean("names", true);
+        doTexts = prefs.getBoolean("texts", true);
+    }
+
+    /** Сохраняет выбор галочек. */
+    public void setScope(boolean ui, boolean names, boolean texts) {
+        doUi = ui;
+        doNames = names;
+        doTexts = texts;
+        prefs.edit().putBoolean("ui", ui).putBoolean("names", names).putBoolean("texts", texts).apply();
     }
 
     public File progressFile() {
@@ -185,10 +203,16 @@ public class Translate {
             String id = e.getKey();
             if (done.containsKey(id)) continue;
             String kind = id.substring(0, id.indexOf(':'));
-            if ("ui".equals(kind)) ui.add(id);
-            else if ("name".equals(kind)) names.add(id);
-            else texts.add(id);
+            if ("ui".equals(kind)) {
+                if (doUi) ui.add(id);
+            } else if ("name".equals(kind)) {
+                if (doNames) names.add(id);
+            } else if (doTexts) {
+                texts.add(id);
+            }
         }
+        add("выбрано: интерфейс " + (doUi ? "да" : "нет") + ", имена " + (doNames ? "да" : "нет")
+                + ", тексты " + (doTexts ? "да" : "нет"));
 
         state.total = ui.size() + names.size() + texts.size();
         add("к переводу: интерфейс " + ui.size() + ", имена " + names.size() + ", тексты " + texts.size());
