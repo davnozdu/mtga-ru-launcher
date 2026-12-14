@@ -32,7 +32,7 @@ import java.util.zip.ZipOutputStream;
  */
 public class Translate {
 
-    private static final int BATCH_SHORT = 30;   // ui: короткие строки
+    private static final int BATCH_SHORT = 20;   // ui: короткие строки
     private static final int BATCH_LONG = 12;    // текст правил: длинные строки
     private static final int MAX_CHARS = 6000;   // предел полезной нагрузки одного запроса
 
@@ -427,22 +427,86 @@ public class Translate {
         add("сокращено под рамку: " + fixed + " из " + ids.size());
     }
 
+    /** Разбор ответа модели, устойчивый к обрыву: целые пары забираем, хвост отбрасываем. */
     private static Map<String, String> parse(String answer) {
         Map<String, String> out = new LinkedHashMap<>();
-        String s = answer.trim();
-        int a = s.indexOf('{');
-        int z = s.lastIndexOf('}');
-        if (a < 0 || z <= a) return out;
-        try {
-            JSONObject o = new JSONObject(s.substring(a, z + 1));
-            Iterator<String> it = o.keys();
-            while (it.hasNext()) {
-                String k = it.next();
-                out.put(k, o.optString(k, ""));
+        if (answer == null) return out;
+        int i = answer.indexOf('{');
+        if (i < 0) return out;
+        i++;
+        while (i < answer.length()) {
+            while (i < answer.length()) {
+                char c = answer.charAt(i);
+                if (Character.isWhitespace(c) || c == ',') i++;
+                else break;
             }
-        } catch (Exception ignored) {
+            if (i >= answer.length() || answer.charAt(i) != '"') break;
+
+            int keyEnd = endOfString(answer, i);
+            if (keyEnd < 0) break;
+            String key = unescape(answer.substring(i + 1, keyEnd));
+            i = keyEnd + 1;
+
+            while (i < answer.length() && Character.isWhitespace(answer.charAt(i))) i++;
+            if (i >= answer.length() || answer.charAt(i) != ':') break;
+            i++;
+            while (i < answer.length() && Character.isWhitespace(answer.charAt(i))) i++;
+            if (i >= answer.length() || answer.charAt(i) != '"') break;
+
+            int valEnd = endOfString(answer, i);
+            if (valEnd < 0) break;                       // ответ оборван на этой паре
+            String val = unescape(answer.substring(i + 1, valEnd));
+            i = valEnd + 1;
+
+            if (!key.isEmpty() && !val.trim().isEmpty()) out.put(key, val);
         }
         return out;
+    }
+
+    /** Индекс закрывающей кавычки с учётом экранирования; -1 если строка не закончилась. */
+    private static int endOfString(String s, int quoteAt) {
+        for (int i = quoteAt + 1; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\') {
+                i++;
+                continue;
+            }
+            if (c == '"') return i;
+        }
+        return -1;
+    }
+
+    private static String unescape(String s) {
+        if (s.indexOf('\\') < 0) return s;
+        StringBuilder b = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c != '\\' || i + 1 >= s.length()) {
+                b.append(c);
+                continue;
+            }
+            char n = s.charAt(++i);
+            switch (n) {
+                case 'n': b.append(' '); break;
+                case 'r': b.append(' '); break;
+                case 't': b.append(' '); break;
+                case '"': b.append('"'); break;
+                case '\\': b.append('\\'); break;
+                case '/': b.append('/'); break;
+                case 'u':
+                    if (i + 4 < s.length()) {
+                        try {
+                            b.append((char) Integer.parseInt(s.substring(i + 1, i + 5), 16));
+                            i += 4;
+                        } catch (Exception e) {
+                            b.append("\\u");
+                        }
+                    }
+                    break;
+                default: b.append(n);
+            }
+        }
+        return b.toString();
     }
 
     /** Разметка и плейсхолдеры должны совпасть по количеству. */
