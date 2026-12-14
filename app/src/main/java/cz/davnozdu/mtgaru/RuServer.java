@@ -3,6 +3,7 @@ package cz.davnozdu.mtgaru;
 import android.content.Context;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -31,11 +32,13 @@ public class RuServer {
     private final PackStore store;
     private final Injector injector;
     private final AutoPatch autoPatch;
+    private final Export export;
 
     private ServerSocket socket;
     private volatile boolean running = true;
     private int port = -1;
     private String cachedStatus = null;
+    private volatile String exportNotice = null;
     private long cachedStatusAt = 0;
 
     public RuServer(Context context) {
@@ -43,6 +46,7 @@ public class RuServer {
         this.store = new PackStore(this.ctx);
         this.injector = new Injector(this.ctx);
         this.autoPatch = new AutoPatch(this.ctx);
+        this.export = new Export(this.ctx);
     }
 
     /** Статус автоподхвата с кэшем на 3 с, чтобы не дёргать root на каждый рендер. */
@@ -156,6 +160,22 @@ public class RuServer {
                 autoPatch.disable();
                 cachedStatus = null;
                 redirectTo(s, "/?auto=1");
+            } else if ("POST".equals(method) && "/export".equals(route)) {
+                String msg;
+                try {
+                    msg = "собрано: " + export.build(store);
+                } catch (Exception e) {
+                    msg = "ошибка экспорта: " + e.getMessage();
+                }
+                exportNotice = msg;
+                redirectTo(s, "/?exported=1");
+            } else if ("GET".equals(method) && "/export.zip".equals(route)) {
+                File zf = export.zipFile();
+                if (zf.exists()) {
+                    send(s, 200, "application/zip", readAll(zf));
+                } else {
+                    send(s, 404, "text/plain; charset=utf-8", "нет архива".getBytes(StandardCharsets.UTF_8));
+                }
             } else if ("POST".equals(method) && "/delete".equals(route)) {
                 store.delete(form(body).get("name"));
                 redirect(s);
@@ -276,8 +296,10 @@ public class RuServer {
             for (int i = 0; i < packs.size(); i++) {
                 PackStore.Info p = packs.get(i);
                 boolean isActive = act != null && act.slug.equals(p.slug);
-                b.append("<tr><td><b>").append(esc(p.name)).append("</b>");
-                if (isActive) b.append(" <span class=ok>· активный</span>");
+                b.append("<tr><td>");
+                if (isActive) b.append("<span style=\"color:#e0c050\">★</span> ");
+                b.append("<b>").append(esc(p.name)).append("</b>");
+                if (isActive) b.append(" <span class=ok>· по умолчанию</span>");
                 b.append("<div class=muted>").append(p.pairs).append(" пар · ")
                         .append(p.kbytes()).append(" КБ · ").append(dateStr(p.time)).append("</div></td><td style='text-align:right;white-space:nowrap'>");
                 if (!isActive) {
@@ -292,6 +314,22 @@ public class RuServer {
             }
             b.append("</table></div>");
         }
+
+        /* --- экспорт непереведённого --- */
+        b.append("<h2>Собрать непереведённое</h2><div class=card>");
+        b.append("<div class=muted>Выгружает zip: <code>strings.json</code> со строками, которых нет в переводе, "
+                + "<code>INSTRUCTIONS.md</code> с заданием для любой LLM и <code>glossary.tsv</code> с уже переведёнными "
+                + "терминами. Ответ LLM — обычный zip с <code>Text/*.txt</code>, импортируется кнопкой ниже.</div>");
+        b.append("<form method=post action=/export><button>Собрать архив для перевода</button></form>");
+        File zf = export.zipFile();
+        if (zf.exists()) {
+            b.append("<div class=ok style='margin-top:8px'>Готов archive: ").append(esc(zf.getAbsolutePath()))
+                    .append(" · ").append(zf.length() / 1024).append(" КБ · <a style='color:#7ec97e' href='/export.zip'>скачать</a></div>");
+        }
+        if (exportNotice != null) {
+            b.append("<div class=ok>").append(esc(exportNotice)).append("</div>");
+        }
+        b.append("</div>");
 
         /* --- лог --- */
         b.append("<h2>Лог агента</h2><pre>").append(esc(injector.readLog())).append("</pre>");
@@ -464,6 +502,16 @@ public class RuServer {
         int end = header.indexOf(';', q);
         if (end < 0) end = header.length();
         return header.substring(q, end).trim();
+    }
+
+    private static byte[] readAll(File f) throws IOException {
+        java.io.FileInputStream in = new java.io.FileInputStream(f);
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+        in.close();
+        return b.toByteArray();
     }
 
     private static int indexOf(byte[] hay, byte[] needle, int from) {
