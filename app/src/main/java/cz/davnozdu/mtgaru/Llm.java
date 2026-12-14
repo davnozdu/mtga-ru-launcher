@@ -1,0 +1,175 @@
+package cz.davnozdu.mtgaru;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Настройки и вызовы LLM: DeepSeek, Ollama Cloud или любой OpenAI-совместимый сервер.
+ * Ключ хранится в приватных SharedPreferences приложения и на диск в открытом виде не пишется.
+ */
+public class Llm {
+
+    public static final String DEEPSEEK = "https://api.deepseek.com/v1";
+    public static final String OLLAMA = "https://ollama.com/v1";
+
+    public static final String DEFAULT_PROMPT =
+            "Ты переводишь игровой клиент MTG Arena на русский язык. Переводи только смысл, ничего не поясняй.\n"
+          + "Правила:\n"
+          + "1. Плейсхолдеры и разметка сохраняются дословно: {mana}, {card}, {player}, %s, %1$s, {T}, {C}, +1/+1,\n"
+          + "   теги <#RRGGBB>, </color>, <b>, <i>, <nobr>, <size=..>.\n"
+          + "2. Символы маны не переводить: {W}, {U}, {B}, {R}, {G}, {X}, {2}, {W/P}.\n"
+          + "3. Термины механик — как в официальном русском клиенте: Flying — Полёт, Trample — Пробивной удар,\n"
+          + "   Haste — Ускорение, First strike — Первый удар, Deathtouch — Смертельное касание, Lifelink — Цепь жизни,\n"
+          + "   Menace — Угроза, Vigilance — Бдительность, Reach — Досягаемость, Flash — Миг, Scry — Предсказание.\n"
+          + "4. Имена карт — официальные русские названия MTG, если знаешь; иначе транслитерация, принятая у нас.\n"
+          + "5. Текст правил карты обязан уместиться в рамку: не длиннее оригинала более чем на 10%,\n"
+          + "   не более 3 строк по 38 символов, символ ~ оставлять как есть. Сокращай формулировки, а не смысл.\n"
+          + "6. Интерфейс — коротко, как в русском клиенте (кнопки без точек в конце).\n"
+          + "7. Ответ — только JSON-объект {\"<id>\":\"<перевод>\"} с теми же id. Без markdown и комментариев.";
+
+    private final SharedPreferences p;
+
+    public Llm(Context ctx) {
+        p = ctx.getApplicationContext().getSharedPreferences("llm", Context.MODE_PRIVATE);
+    }
+
+    public String base() {
+        return p.getString("base", DEEPSEEK);
+    }
+
+    public String key() {
+        return p.getString("key", "");
+    }
+
+    public String model() {
+        return p.getString("model", "deepseek-chat");
+    }
+
+    public String prompt() {
+        return p.getString("prompt", DEFAULT_PROMPT);
+    }
+
+    public float temperature() {
+        return p.getFloat("temp", 0.2f);
+    }
+
+    public void save(String base, String key, String model, String prompt, float temp) {
+        p.edit()
+                .putString("base", base == null || base.trim().isEmpty() ? DEEPSEEK : base.trim())
+                .putString("key", key == null ? "" : key.trim())
+                .putString("model", model == null || model.trim().isEmpty() ? "deepseek-chat" : model.trim())
+                .putString("prompt", prompt == null || prompt.trim().isEmpty() ? DEFAULT_PROMPT : prompt)
+                .putFloat("temp", temp)
+                .apply();
+    }
+
+    public boolean configured() {
+        return !key().isEmpty() && !base().isEmpty() && !model().isEmpty();
+    }
+
+    /** Список моделей: GET {base}/models. */
+    public List<String> models() throws IOException {
+        HttpURLConnection c = open(base() + "/models", "GET");
+        int code = c.getResponseCode();
+        String body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+        c.disconnect();
+        if (code >= 400) throw new IOException("HTTP " + code + ": " + shortText(body));
+        List<String> out = new ArrayList<>();
+        try {
+            JSONObject o = new JSONObject(body);
+            JSONArray arr = o.optJSONArray("data");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    String id = arr.optJSONObject(i) == null ? null : arr.optJSONObject(i).optString("id", "");
+                    if (id != null && !id.isEmpty()) out.add(id);
+                }
+            }
+        } catch (Exception e) {
+            throw new IOException("не разобрал ответ: " + shortText(body));
+        }
+        java.util.Collections.sort(out);
+        return out;
+    }
+
+    /** Один запрос к чату, возвращает содержимое ответа. */
+    public String chat(String system, String user, int maxTokens) throws IOException {
+        JSONObject req = new JSONObject();
+        try {
+            req.put("model", model());
+            req.put("temperature", temperature());
+            req.put("max_tokens", maxTokens);
+            req.put("stream", false);
+            JSONArray msgs = new JSONArray();
+            msgs.put(new JSONObject().put("role", "system").put("content", system));
+            msgs.put(new JSONObject().put("role", "user").put("content", user));
+            req.put("messages", msgs);
+        } catch (Exception e) {
+            throw new IOException("не собрал запрос: " + e.getMessage());
+        }
+
+        HttpURLConnection c = open(base() + "/chat/completions", "POST");
+        c.setDoOutput(true);
+        c.setRequestProperty("Content-Type", "application/json");
+        OutputStream os = c.getOutputStream();
+        os.write(req.toString().getBytes(StandardCharsets.UTF_8));
+        os.flush();
+        os.close();
+
+        int code = c.getResponseCode();
+        String body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+        c.disconnect();
+        if (code >= 400) throw new IOException("HTTP " + code + ": " + shortText(body));
+        try {
+            JSONObject o = new JSONObject(body);
+            JSONArray choices = o.optJSONArray("choices");
+            if (choices == null || choices.length() == 0) throw new IOException("пустой ответ");
+            JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
+            String content = msg == null ? "" : msg.optString("content", "");
+            if (content.isEmpty()) throw new IOException("пустой content");
+            return content;
+        } catch (org.json.JSONException e) {
+            throw new IOException("не разобрал ответ: " + shortText(body));
+        }
+    }
+
+    private HttpURLConnection open(String url, String method) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setRequestMethod(method);
+        c.setConnectTimeout(20000);
+        c.setReadTimeout(180000);
+        c.setRequestProperty("Authorization", "Bearer " + key());
+        c.setRequestProperty("Accept", "application/json");
+        c.setRequestProperty("User-Agent", "mtga-ru-launcher/1.0");
+        return c;
+    }
+
+    private static String readAll(InputStream in) throws IOException {
+        if (in == null) return "";
+        BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        StringBuilder b = new StringBuilder();
+        String line;
+        while ((line = r.readLine()) != null) b.append(line).append('\n');
+        r.close();
+        return b.toString();
+    }
+
+    private static String shortText(String s) {
+        if (s == null) return "";
+        String t = s.replace('\n', ' ').trim();
+        return t.length() > 300 ? t.substring(0, 300) + "…" : t;
+    }
+}

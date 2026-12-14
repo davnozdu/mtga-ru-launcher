@@ -37,9 +37,17 @@ public class RuServer {
     private ServerSocket socket;
     private volatile boolean running = true;
     private int port = -1;
+    private final Llm llm;
+    private final Translate translate;
+
     private String cachedStatus = null;
     private volatile String exportNotice = null;
     private long cachedStatusAt = 0;
+
+    private volatile String llmNotice = null;
+    private volatile java.util.List<String> modelsCache = null;
+    private volatile boolean jobRunning = false;
+    private volatile String jobNotice = null;
 
     public RuServer(Context context) {
         this.ctx = context.getApplicationContext();
@@ -47,6 +55,36 @@ public class RuServer {
         this.injector = new Injector(this.ctx);
         this.module = new Module(this.ctx);
         this.export = new Export(this.ctx);
+        this.llm = new Llm(this.ctx);
+        this.translate = new Translate(this.ctx, this.store);
+    }
+
+    /** Долгие операции — в фоне: страница не должна ждать. */
+    private boolean runJob(final String name, final Runnable body) {
+        synchronized (this) {
+            if (jobRunning) {
+                jobNotice = "уже выполняется: " + name;
+                return false;
+            }
+            jobRunning = true;
+            jobNotice = name + "…";
+        }
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    body.run();
+                    jobNotice = name + ": готово";
+                } catch (Throwable e) {
+                    jobNotice = name + ": " + e.getMessage();
+                } finally {
+                    jobRunning = false;
+                }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        return true;
     }
 
     /** Статус модуля с кэшем на 2 с (файл читается с диска). */
@@ -152,28 +190,86 @@ public class RuServer {
                 store.setActive(form(body).get("name"));
                 redirect(s);
             } else if ("POST".equals(method) && "/module".equals(route)) {
-                String msg;
-                try {
-                    File z = module.buildZip();
-                    msg = "модуль собран: " + z.getAbsolutePath();
-                } catch (Exception e) {
-                    msg = "ошибка сборки модуля: " + e.getMessage();
-                }
-                exportNotice = msg;
-                redirectTo(s, "/?exported=1");
+                runJob("файл модуля", new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            File z = module.buildZip();
+                            exportNotice = "модуль собран: " + z.getAbsolutePath();
+                        } catch (Exception e) {
+                            exportNotice = "ошибка сборки модуля: " + e.getMessage();
+                        }
+                    }
+                });
+                redirectTo(s, "/?job=1");
             } else if ("GET".equals(method) && "/module.zip".equals(route)) {
                 File z = new File(module.ext(), Module.ZIP);
                 if (z.exists()) send(s, 200, "application/zip", readAll(z));
                 else send(s, 404, "text/plain; charset=utf-8", "нет файла".getBytes(StandardCharsets.UTF_8));
             } else if ("POST".equals(method) && "/export".equals(route)) {
-                String msg;
-                try {
-                    msg = "собрано: " + export.build(store);
-                } catch (Exception e) {
-                    msg = "ошибка экспорта: " + e.getMessage();
+                runJob("архив для перевода", new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            exportNotice = "собрано: " + export.build(store);
+                        } catch (Exception e) {
+                            exportNotice = "ошибка экспорта: " + e.getMessage();
+                        }
+                    }
+                });
+                redirectTo(s, "/?job=1");
+            } else if ("POST".equals(method) && "/update".equals(route)) {
+                if (!translate.state.running) {
+                    if (!translate.start()) llmNotice = translate.state.error;
                 }
-                exportNotice = msg;
-                redirectTo(s, "/?exported=1");
+                redirectTo(s, "/");
+            } else if ("POST".equals(method) && "/update_stop".equals(route)) {
+                translate.stop();
+                redirectTo(s, "/");
+            } else if ("GET".equals(method) && "/update.json".equals(route)) {
+                send(s, 200, "application/json; charset=utf-8",
+                        translate.statusJson().getBytes(StandardCharsets.UTF_8));
+            } else if ("POST".equals(method) && "/llm_save".equals(route)) {
+                Map<String, String> f = form(body);
+                float temp = 0.2f;
+                try {
+                    temp = Float.parseFloat(f.get("temp"));
+                } catch (Exception ignored) {
+                }
+                llm.save(f.get("base"), f.get("key"), f.get("model"), f.get("prompt"), temp);
+                llmNotice = "настройки сохранены";
+                redirectTo(s, "/?llm=1");
+            } else if ("POST".equals(method) && "/llm_models".equals(route)) {
+                Map<String, String> f = form(body);
+                if (f.get("base") != null) llm.save(f.get("base"), f.get("key"), f.get("model"), f.get("prompt"), llm.temperature());
+                modelsCache = null;
+                runJob("список моделей", new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            modelsCache = llm.models();
+                            llmNotice = "моделей: " + modelsCache.size();
+                        } catch (Exception e) {
+                            llmNotice = "не удалось получить список: " + e.getMessage();
+                        }
+                    }
+                });
+                redirectTo(s, "/?llm=1");
+            } else if ("POST".equals(method) && "/llm_test".equals(route)) {
+                Map<String, String> f = form(body);
+                llm.save(f.get("base"), f.get("key"), f.get("model"), f.get("prompt"), llm.temperature());
+                runJob("проверка связи", new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            String a = llm.chat("Отвечай одним словом.", "Скажи: работает", 32);
+                            llmNotice = "связь есть, ответ: " + a.trim();
+                        } catch (Exception e) {
+                            llmNotice = "ошибка связи: " + e.getMessage();
+                        }
+                    }
+                });
+                redirectTo(s, "/?llm=1");
             } else if ("GET".equals(method) && "/export.zip".equals(route)) {
                 File zf = export.zipFile();
                 if (zf.exists()) {
@@ -234,7 +330,8 @@ public class RuServer {
         b.append("<meta name=viewport content='width=device-width,initial-scale=1'>");
         if (launched) b.append("<meta http-equiv=refresh content=4>");
         b.append("<title>MTGA RU</title><style>");
-        b.append("body{background:#101010;color:#e8e8e8;font:15px/1.45 -apple-system,Roboto,sans-serif;margin:0;padding:18px}");
+        b.append("*{box-sizing:border-box}");
+        b.append("body{background:#101010;color:#e8e8e8;font:15px/1.45 -apple-system,Roboto,sans-serif;margin:0;padding:16px;max-width:820px;margin:0 auto;overflow-wrap:anywhere}");
         b.append("h1{font-size:19px;margin:0 0 4px}h2{font-size:15px;margin:24px 0 8px;color:#9fd}");
         b.append(".muted{color:#888;font-size:13px}.card{background:#1b1b1b;border:1px solid #2a2a2a;border-radius:10px;padding:12px;margin:10px 0}");
         b.append("button,input[type=file]{font:inherit}");
@@ -242,8 +339,18 @@ public class RuServer {
         b.append("button.big{display:block;width:100%;padding:18px;font-size:17px;font-weight:600;border-radius:12px;margin:6px 0 0}");
         b.append("button.gray{background:#333}button.red{background:#7d2f2f}");
         b.append("pre{background:#0b0b0b;border:1px solid #2a2a2a;border-radius:8px;padding:10px;white-space:pre-wrap;font-size:12px;max-height:320px;overflow:auto}");
-        b.append("table{width:100%;border-collapse:collapse}td{padding:6px 4px;border-bottom:1px solid #242424;vertical-align:top}");
+        b.append("table{width:100%;border-collapse:collapse;table-layout:fixed}td{padding:6px 4px;border-bottom:1px solid #242424;vertical-align:top;word-break:break-word}");
         b.append(".ok{color:#7ec97e}.warn{color:#e0b050}");
+        b.append("code{background:#0b0b0b;padding:1px 4px;border-radius:4px;font-size:13px;word-break:break-all}");
+        b.append(".row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}");
+        b.append("td.act{text-align:right;white-space:normal;width:46%}");
+        b.append("textarea,input[type=text],input[type=password],select{width:100%;background:#0b0b0b;color:#e8e8e8;border:1px solid #2a2a2a;border-radius:8px;padding:9px;font:inherit}");
+        b.append("textarea{min-height:180px;font-size:13px;line-height:1.4}");
+        b.append("label{display:block;margin:10px 0 4px;font-size:13px;color:#9fd}");
+        b.append(".bar{height:6px;background:#222;border-radius:3px;overflow:hidden;margin:8px 0}");
+        b.append(".bar i{display:block;height:100%;background:#2f7d4f;width:0}");
+        b.append("@media(max-width:520px){body{padding:12px}h1{font-size:17px}h2{font-size:14px}");
+        b.append("td.act{width:100%;text-align:left}tr{display:block;border-bottom:1px solid #242424}td{display:block;border:0}}");
         b.append("</style></head><body>");
 
         b.append("<h1>MTG Arena — русский перевод</h1>");
@@ -262,6 +369,62 @@ public class RuServer {
             b.append("<div class=muted style='margin-top:8px'>Если MTG Arena уже запущена с этим же переводом — лаунчер просто откроет её, ничего не убивая. Если без перевода или перевод обновился — остановит и запустит заново. В фоне он ничего не держит: закрыли приложение — процесс завершён.</div>");
         }
         b.append("</div>");
+
+        /* --- обновление перевода одной кнопкой --- */
+        Translate.State ts = translate.state;
+        b.append("<h2>Обновить перевод</h2><div class=card>");
+        b.append("<div class=muted style='margin-bottom:8px'>Вышло обновление игры — нажмите одну кнопку. ")
+                .append("Приложение попросит модуль заново скопировать базы, найдёт новые строки, переведёт их через нейросеть, ")
+                .append("соберёт архив вместе со старым переводом и сделает его активным. Компьютер не нужен.</div>");
+        if (ts.running) {
+            b.append("<form method=post action=/update_stop><button class=big style='background:#7d2f2f'>Остановить</button></form>");
+        } else {
+            b.append("<form method=post action=/update><button class=big>Обновить перевод одной кнопкой</button></form>");
+        }
+        b.append("<div id=ph class=muted style='margin-top:10px'>").append(esc(ts.phase)).append("</div>");
+        b.append("<div class=bar><i id=pb style='width:").append(ts.total > 0 ? (100 * ts.done / ts.total) : 0).append("%'></i></div>");
+        b.append("<div id=pc class=muted>");
+        if (ts.total > 0) b.append("переведено ").append(ts.done).append(" из ").append(ts.total);
+        b.append("</div>");
+        if (ts.error != null && !ts.error.isEmpty()) b.append("<div class=warn>").append(esc(ts.error)).append("</div>");
+        if (ts.pack != null && !ts.pack.isEmpty()) b.append("<div class=ok>активный перевод: ").append(esc(ts.pack)).append("</div>");
+        b.append("<details class=muted style='margin-top:8px'><summary>лог перевода</summary><pre id=pl>")
+                .append(esc(translate.logText())).append("</pre></details>");
+        b.append("</div>");
+
+        /* --- нейросеть --- */
+        b.append("<h2>Нейросеть</h2><div class=card>");
+        b.append("<div class=muted>DeepSeek, Ollama Cloud или любой сервер, совместимый с OpenAI. Ключ хранится только в приложении.</div>");
+        if (llmNotice != null) b.append("<div class=ok style='margin-top:6px'>").append(esc(llmNotice)).append("</div>");
+        b.append("<form method=post action=/llm_save>");
+        b.append("<label>Провайдер</label><select name=preset onchange=\"preset(this.value)\">");
+        String baseNow = llm.base();
+        b.append("<option value='").append(Llm.DEEPSEEK).append("'").append(Llm.DEEPSEEK.equals(baseNow) ? " selected" : "").append(">DeepSeek</option>");
+        b.append("<option value='").append(Llm.OLLAMA).append("'").append(Llm.OLLAMA.equals(baseNow) ? " selected" : "").append(">Ollama Cloud</option>");
+        b.append("<option value=''").append(!Llm.DEEPSEEK.equals(baseNow) && !Llm.OLLAMA.equals(baseNow) ? " selected" : "").append(">Свой OpenAI-совместимый</option>");
+        b.append("</select>");
+        b.append("<label>Адрес API (базовый, до /chat/completions)</label>");
+        b.append("<input type=text name=base id=base value='").append(esc(baseNow)).append("' placeholder='https://api.deepseek.com/v1'>");
+        b.append("<label>Ключ</label><input type=password name=key value='").append(esc(llm.key())).append("' placeholder='sk-…'>");
+        b.append("<label>Модель</label>");
+        java.util.List<String> ms = modelsCache;
+        if (ms != null && !ms.isEmpty()) {
+            b.append("<select name=model>");
+            for (int i = 0; i < ms.size(); i++) {
+                b.append("<option").append(ms.get(i).equals(llm.model()) ? " selected" : "").append(">")
+                        .append(esc(ms.get(i))).append("</option>");
+            }
+            b.append("</select>");
+        } else {
+            b.append("<input type=text name=model value='").append(esc(llm.model())).append("' placeholder='deepseek-chat'>");
+        }
+        b.append("<label>Температура</label><input type=text name=temp value='").append(llm.temperature()).append("'>");
+        b.append("<label>Промт (правила перевода и рамка карты)</label>");
+        b.append("<textarea name=prompt>").append(esc(llm.prompt())).append("</textarea>");
+        b.append("<div class=row style='margin-top:10px'><button>Сохранить</button>");
+        b.append("<button formaction=/llm_models>Считать модели</button>");
+        b.append("<button formaction=/llm_test>Проверить связь</button></div>");
+        b.append("</form></div>");
 
         /* --- модуль KernelSU --- */
         String ms = moduleStatus();
@@ -300,7 +463,7 @@ public class RuServer {
                 b.append("<b>").append(esc(p.name)).append("</b>");
                 if (isActive) b.append(" <span class=ok>· по умолчанию</span>");
                 b.append("<div class=muted>").append(p.pairs).append(" пар · ")
-                        .append(p.kbytes()).append(" КБ · ").append(dateStr(p.time)).append("</div></td><td style='text-align:right;white-space:nowrap'>");
+                        .append(p.kbytes()).append(" КБ · ").append(dateStr(p.time)).append("</div></td><td class=act>");
                 if (!isActive) {
                     b.append("<form method=post action=/select style='display:inline'>");
                     b.append("<input type=hidden name=name value='").append(esc(p.slug)).append("'>");
@@ -334,6 +497,17 @@ public class RuServer {
         b.append("<h2>Лог агента</h2><pre>").append(esc(injector.readLog())).append("</pre>");
         b.append("<div class=muted>Требуется root (KernelSU): инъекция в чужой процесс иначе невозможна. ")
                 .append("Разрешение выдаётся один раз и дальше не спрашивается.</div>");
+        b.append("<script>");
+        b.append("function preset(v){if(v){document.getElementById('base').value=v;}}");
+        b.append("function poll(){fetch('/update.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(s){");
+        b.append("var ph=document.getElementById('ph'),pb=document.getElementById('pb'),pc=document.getElementById('pc'),pl=document.getElementById('pl');");
+        b.append("if(ph)ph.textContent=s.phase;");
+        b.append("if(pb)pb.style.width=(s.total>0?Math.round(100*s.done/s.total):0)+'%';");
+        b.append("if(pc)pc.textContent=s.total>0?('переведено '+s.done+' из '+s.total+(s.failed?', пропущено '+s.failed:'')):'';");
+        b.append("if(pl)pl.textContent=s.log;");
+        b.append("}).catch(function(){});}");
+        b.append("setInterval(poll,2500);poll();");
+        b.append("</script>");
         b.append("</body></html>");
         return b.toString();
     }

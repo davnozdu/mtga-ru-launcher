@@ -55,8 +55,28 @@ public class Export {
         return new File(dir == null ? ctx.getFilesDir() : dir, ZIP_NAME);
     }
 
+    /** Счётчики последнего разбора. */
+    public static final class Stats {
+        public int uiTotal, uiMissing, nameTotal, nameMissing, textTotal, textMissing;
+    }
+
+    private Stats last = new Stats();
+
+    public Stats stats() {
+        return last;
+    }
+
     /** Возвращает текст-отчёт (сколько строк выгружено) или бросает IOException. */
     public String build(PackStore store) throws IOException {
+        Map<String, String> strings = missing(store);
+        Stats st = last;
+        writeZip(strings, store, st.uiTotal, st.uiMissing, st.nameTotal, st.nameMissing, st.textTotal, st.textMissing);
+        return "непереведённого: интерфейс " + st.uiMissing + ", имена карт " + st.nameMissing
+                + ", тексты карт " + st.textMissing + " (всего " + strings.size() + " строк)";
+    }
+
+    /** id -> английский текст: всё, чего нет в активном переводе. */
+    public Map<String, String> missing(PackStore store) throws IOException {
         File ui = copyRaw("Raw_ClientLocalization");
         File cards = copyRaw("Raw_CardDatabase");
         if (ui == null && cards == null) {
@@ -64,19 +84,18 @@ public class Export {
         }
 
         Set<String> known = glossaryKeys(store);
-
-        Map<String, String> strings = new LinkedHashMap<>();   // id -> en
-        int uiTotal = 0, uiMissing = 0, nameTotal = 0, nameMissing = 0, textTotal = 0, textMissing = 0;
+        Stats st = new Stats();
+        Map<String, String> strings = new LinkedHashMap<>();
 
         if (ui != null) {
             SQLiteDatabase db = SQLiteDatabase.openDatabase(ui.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
             Cursor c = db.rawQuery("select Key, enUS from Loc where enUS is not null and enUS <> ''", null);
             while (c.moveToNext()) {
-                uiTotal++;
+                st.uiTotal++;
                 String key = c.getString(0);
                 String en = c.getString(1);
                 if (known.contains(norm(en))) continue;
-                uiMissing++;
+                st.uiMissing++;
                 strings.put("ui:" + key, en);
             }
             c.close();
@@ -90,10 +109,10 @@ public class Export {
                     "select distinct cd.GrpId, l.Loc from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId "
                             + "where l.Loc is not null and l.Loc <> ''", null);
             while (c.moveToNext()) {
-                nameTotal++;
+                st.nameTotal++;
                 String en = c.getString(1);
                 if (known.contains(norm(en))) continue;
-                nameMissing++;
+                st.nameMissing++;
                 strings.put("name:" + c.getInt(0), en);
             }
             c.close();
@@ -101,20 +120,18 @@ public class Export {
             Cursor t = db.rawQuery(
                     "select LocId, Loc from Localizations_enUS where Formatted = 0 and Loc is not null and Loc <> ''", null);
             while (t.moveToNext()) {
-                textTotal++;
+                st.textTotal++;
                 String en = t.getString(1);
                 if (known.contains(norm(en))) continue;
-                textMissing++;
+                st.textMissing++;
                 strings.put("text:" + t.getInt(0), en);
             }
             t.close();
             db.close();
         }
 
-        writeZip(strings, store, uiTotal, uiMissing, nameTotal, nameMissing, textTotal, textMissing);
-
-        return "непереведённого: интерфейс " + uiMissing + ", имена карт " + nameMissing
-                + ", тексты карт " + textMissing + " (всего " + strings.size() + " строк)";
+        last = st;
+        return strings;
     }
 
     /* ------------------------------------------------------------------ */
