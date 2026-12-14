@@ -87,6 +87,27 @@ public class Llm {
                 .apply();
     }
 
+    /** Список моделей переживает перезапуск приложения. */
+    public void saveModels(List<String> models) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < models.size(); i++) {
+            if (i > 0) b.append('\n');
+            b.append(models.get(i));
+        }
+        p.edit().putString("models", b.toString()).apply();
+    }
+
+    public List<String> savedModels() {
+        String s = p.getString("models", "");
+        List<String> out = new ArrayList<>();
+        if (s.isEmpty()) return out;
+        String[] lines = s.split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            if (!lines[i].trim().isEmpty()) out.add(lines[i].trim());
+        }
+        return out;
+    }
+
     public boolean configured() {
         return !key().isEmpty() && !base().isEmpty() && !model().isEmpty();
     }

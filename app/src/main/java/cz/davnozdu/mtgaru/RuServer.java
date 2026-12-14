@@ -242,7 +242,11 @@ public class RuServer {
                     temp = Float.parseFloat(f.get("temp"));
                 } catch (Exception ignored) {
                 }
-                llm.save(f.get("base"), f.get("key"), f.get("model"), f.get("prompt"), temp);
+                String chosen = f.get("model");
+                if (f.get("model_custom") != null && !f.get("model_custom").trim().isEmpty()) {
+                    chosen = f.get("model_custom").trim();
+                }
+                llm.save(f.get("base"), f.get("key"), chosen, f.get("prompt"), temp);
                 llmNotice = "настройки сохранены";
                 redirectTo(s, "/?llm=1");
             } else if ("POST".equals(method) && "/llm_models".equals(route)) {
@@ -254,6 +258,7 @@ public class RuServer {
                     public void run() {
                         try {
                             modelsCache = llm.models();
+                            llm.saveModels(modelsCache);
                             llmNotice = "моделей: " + modelsCache.size();
                         } catch (Exception e) {
                             llmNotice = "не удалось получить список: " + e.getMessage();
@@ -498,7 +503,7 @@ public class RuServer {
         b.append("<input type=text name=base id=base value='").append(esc(baseNow)).append("' placeholder='https://api.deepseek.com/v1'>");
         b.append("<label>Ключ</label><input type=password name=key value='").append(esc(llm.key())).append("' placeholder='sk-…'>");
         b.append("<label>Модель</label>");
-        java.util.List<String> modelList = modelsCache;
+        java.util.List<String> modelList = modelsCache == null ? llm.savedModels() : modelsCache;
         if (modelList != null && !modelList.isEmpty()) {
             b.append("<select name=model>");
             for (int i = 0; i < modelList.size(); i++) {
@@ -506,8 +511,11 @@ public class RuServer {
                         .append(esc(modelList.get(i))).append("</option>");
             }
             b.append("</select>");
+            b.append("<div class=muted style='margin-top:4px'>или впишите вручную:</div>");
+            b.append("<input type=text name=model_custom placeholder='например deepseek-chat'>");
         } else {
             b.append("<input type=text name=model value='").append(esc(llm.model())).append("' placeholder='deepseek-chat'>");
+            b.append("<div class=muted style='margin-top:4px'>Кнопка «Считать модели» заменит это поле списком с сервера.</div>");
         }
         b.append("<label>Температура</label><input type=text name=temp value='").append(llm.temperature()).append("'>");
         b.append("<label>Промт (правила перевода и рамка карты)</label>");
@@ -608,6 +616,7 @@ public class RuServer {
         b.append("if(pl)pl.textContent=s.log;");
         b.append("}).catch(function(){});}");
         b.append("setInterval(poll,2500);poll();");
+        if (jobRunning) b.append("setTimeout(function(){location.reload()},3000);");
         b.append("</script>");
         b.append("</body></html>");
         return b.toString();
