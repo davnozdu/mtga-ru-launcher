@@ -164,9 +164,9 @@ public class Llm {
             String content = msg == null ? "" : msg.optString("content", "");
             if (content.isEmpty()) {
                 String r = msg == null ? "" : msg.optString("reasoning", "");
-                throw new IOException(r.isEmpty()
-                        ? "пустой ответ модели (увеличьте max_tokens)"
-                        : "модель израсходовала бюджет на reasoning и не ответила — увеличьте max_tokens");
+                String fin = choices.getJSONObject(0).optString("finish_reason", "?");
+                throw new IOException("пустой content (finish=" + fin + ", reasoning=" + r.length()
+                        + " симв.), хвост ответа: " + shortText(body));
             }
             return content;
         } catch (org.json.JSONException e) {

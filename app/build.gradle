@@ -10,8 +10,8 @@ android {
         applicationId 'cz.davnozdu.mtgaru'
         minSdk 26
         targetSdk 34
-        versionCode 26
-        versionName "1.15-test"
+        versionCode 27
+        versionName "1.16-test"
     }
 
     compileOptions {
