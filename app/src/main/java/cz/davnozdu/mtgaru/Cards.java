@@ -41,19 +41,32 @@ public class Cards {
         return SQLiteDatabase.openDatabase(f.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
     }
 
-    /** Активный перевод в виде en -> ru. */
-    public Map<String, String> current() {
+    private String cacheKey = null;
+    private Map<String, String> cache = null;
+
+    /**
+     * Активный перевод в виде en -> ru. Разбор 13 МБ JSON на каждый поиск давал десятки МБ
+     * мусора на запрос, поэтому держим одну копию, пока файл словаря не изменился.
+     */
+    public synchronized Map<String, String> current() {
+        java.io.File f = store.activeFile();
+        String key = f == null ? "" : f.getAbsolutePath() + ":" + f.length() + ":" + f.lastModified();
+        if (cache != null && key.equals(cacheKey)) return cache;
         Map<String, String> out = new LinkedHashMap<>();
-        try {
-            JSONObject o = new JSONObject(store.activeJson());
-            java.util.Iterator<String> it = o.keys();
-            while (it.hasNext()) {
-                String k = it.next();
-                out.put(k, o.optString(k, ""));
+        if (f != null) {
+            try {
+                JSONObject o = new JSONObject(store.activeJson());
+                java.util.Iterator<String> it = o.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    out.put(k, o.optString(k, ""));
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
-        return out;
+        cache = java.util.Collections.unmodifiableMap(out);
+        cacheKey = key;
+        return cache;
     }
 
     /** Поиск: сначала по русскому переводу, потом по английскому названию. */

@@ -287,6 +287,14 @@ public class PackStore {
         return dir.isDirectory() ? readMeta(dir) : null;
     }
 
+    /** Файл словаря активного перевода (для потокового копирования), либо null. */
+    public File activeFile() {
+        String slug = active();
+        if (slug == null) return null;
+        File f = new File(new File(root, slug), "pack.json");
+        return f.exists() ? f : null;
+    }
+
     public String activeJson() throws IOException {
         String slug = active();
         if (slug == null) throw new IOException("перевод не выбран");

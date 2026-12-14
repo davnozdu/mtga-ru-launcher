@@ -15,6 +15,13 @@
 # Никакого опроса: watcher блокируется на logcat (событие старта процесса)
 # и на inotifyd (появление файла-запроса).
 
+# Своя группа процессов: по ней гасятся все наши циклы (logcat, inotifyd) — и при
+# остановке, и когда следующий экземпляр добивает хвосты убитого. exec сохраняет pid,
+# так что надзиратель из service.sh продолжает ждать этот же процесс.
+if [ -z "$MTGA_RU_SID" ] && [ "$(cut -d' ' -f5 /proc/$$/stat 2>/dev/null)" != "$$" ]; then
+  MTGA_RU_SID=1 exec setsid "$0" "$@"
+fi
+
 GAME=com.wizards.mtga
 APP=cz.davnozdu.mtgaru
 DIR=/data/adb/mtga-ru
@@ -25,22 +32,75 @@ INJ=$DIR/frida-inject
 LOG=$APPDIR/module.log
 STATUS=$APPDIR/module-status
 
-log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
+LOCK=$DIR/watch.lock
+ORPHAN_GROUP=""
+LOG_MAX=262144          # лог модуля не растёт бесконечно: держим ~256 КБ
 
-# один экземпляр
-if [ -f "$DIR/watch.pid" ]; then
-  old=$(cat "$DIR/watch.pid" 2>/dev/null)
-  if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then exit 0; fi
-fi
-echo $$ > "$DIR/watch.pid"
-INOTIFY_PID=""
-cleanup() {
-  if [ -n "$INOTIFY_PID" ]; then
-    # сначала дети подоболочки (inotifyd и цикл чтения), затем она сама
-    pkill -P "$INOTIFY_PID" 2>/dev/null
-    kill "$INOTIFY_PID" 2>/dev/null
-    INOTIFY_PID=""
+log() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"
+  size=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
+  if [ "$size" -gt "$LOG_MAX" ]; then
+    tail -n 800 "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG"
   fi
+}
+
+# Живой ли наш watcher с этим pid (pid мог достаться другому процессу).
+is_watcher() {
+  [ -n "$1" ] && [ -r "/proc/$1/cmdline" ] && tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -q 'watch\.sh $'
+}
+
+# Один экземпляр. mkdir атомарен: два одновременных запуска не пройдут оба
+# (раньше проверка pid-файла и запись шли раздельно — на телефоне висели два watcher'а).
+mkdir -p "$DIR"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  old=$(cat "$LOCK/pid" 2>/dev/null)
+  # хозяин мог только что создать каталог и ещё не записать pid — даём ему секунду
+  [ -z "$old" ] && { sleep 1; old=$(cat "$LOCK/pid" 2>/dev/null); }
+  if is_watcher "$old" && [ "$old" != "$$" ]; then exit 0; fi
+  # хозяин блокировки умер (kill -9, перезагрузка) — забираем её
+  ORPHAN_GROUP=$old
+  rm -rf "$LOCK"
+  mkdir "$LOCK" 2>/dev/null || exit 0
+fi
+echo $$ > "$LOCK/pid"
+
+# Группа процессов: из service.sh watcher стартует через setsid и становится её лидером,
+# тогда по TERM гасится вся группа (циклы, logcat, inotifyd) одним сигналом.
+PGID=$(cut -d' ' -f5 /proc/$$/stat 2>/dev/null)
+
+# Сироты прошлого экземпляра: если главный процесс убили kill -9, его фоновые циклы
+# с logcat/inotifyd продолжали жить у init — так на телефоне оказалось два watcher'а.
+# Прошлый экземпляр был лидером своей группы (setsid), её номер = его pid из блокировки:
+# гасим всю группу разом. /proc умирающих процессов не читаем — на этом sh зависал.
+kill_orphans() {
+  [ -n "$1" ] && [ "$1" != "$PGID" ] || return 0
+  # pgrep -g в toybox на Android ничего не находит — смотрим группу через ps
+  ps -A -o PGID,ARGS 2>/dev/null | awk -v g="$1" '$1 == g && /watch\.sh/ { f = 1 } END { exit !f }' || return 0
+  kill -9 -"$1" 2>/dev/null
+}
+kill_orphans "$ORPHAN_GROUP"
+echo $$ > "$DIR/watch.pid"
+# root-демон не должен попадать под low-memory killer
+echo -1000 > /proc/$$/oom_score_adj 2>/dev/null
+INOTIFY_PID=""
+LOGCAT_PID=""
+cleanup() {
+  if [ "$PGID" = "$$" ]; then
+    # мы лидер группы: свой TERM игнорируем, остальным — один сигнал на всю группу
+    trap '' TERM
+    kill -TERM -$$ 2>/dev/null
+  fi
+  for p in $INOTIFY_PID $LOGCAT_PID; do
+    # список потомков собираем заранее: после смерти подоболочки они уйдут к init.
+    # Сначала гасим саму подоболочку (иначе она успеет перезапустить logcat), потом потомков.
+    desc=""
+    for c in $(pgrep -P "$p" 2>/dev/null); do desc="$desc $c $(pgrep -P "$c" 2>/dev/null)"; done
+    kill "$p" 2>/dev/null
+    for c in $desc; do kill "$c" 2>/dev/null; done
+  done
+  INOTIFY_PID=""
+  LOGCAT_PID=""
+  [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK"
   rm -f "$DIR/watch.pid"
 }
 trap cleanup EXIT
@@ -129,44 +189,87 @@ install_update
 ) &
 INOTIFY_PID=$!
 
-# канал запуска игры: событие am_proc_start
-while true; do
-  logcat -b events -s am_proc_start 2>/dev/null | while read -r line; do
-    case "$line" in
-      *"$GAME"*) ;;
-      *) continue ;;
-    esac
-
-    fields=$(echo "$line" | sed -n 's/.*: \[\(.*\)\]$/\1/p')
-    pid=$(echo "$fields" | cut -d, -f2 | tr -d ' ')
-    [ -n "$pid" ] || continue
-    kill -0 "$pid" 2>/dev/null || continue
-    pidof "$GAME" 2>/dev/null | grep -qw "$pid" || continue
-
-    already=""
-    for t in /proc/$pid/task/*/comm; do
-      n=$(cat "$t" 2>/dev/null)
-      case "$n" in gum-js-loop|pool-frida) already=1 ;; esac
-    done
-    [ -n "$already" ] && continue
-
-    [ -f "$JS" ] || { log "нет run.js — перевод не подключён"; continue; }
-
-    i=0
-    while [ $i -lt 90 ]; do
-      grep -q libil2cpp.so /proc/$pid/maps 2>/dev/null && break
-      kill -0 "$pid" 2>/dev/null || break
-      sleep 1
-      i=$((i+1))
-    done
-    kill -0 "$pid" 2>/dev/null || continue
-
-    log "игра стартовала: pid=$pid, подключаю перевод"
-    "$INJ" -p "$pid" -s "$JS" -e >> "$LOG" 2>&1
-    code=$?
-    log "инжектор pid=$pid, код $code"
-    [ $code -eq 0 ] && echo "ready $pid" > "$STATUS"
+# Подключение перевода к процессу игры. Одна инъекция на pid: атомарный
+# каталог-метка + проверка потоков Frida в процессе.
+injected() {
+  for t in /proc/$1/task/*/comm; do
+    case "$(cat "$t" 2>/dev/null)" in gum-js-loop|pool-frida) return 0 ;; esac
   done
-  log "logcat отвалился, перезапуск через 3 с"
-  sleep 3
+  return 1
+}
+
+inject_pid() {
+  pid=$1
+  kill -0 "$pid" 2>/dev/null || return 0
+  pidof "$GAME" 2>/dev/null | grep -qw "$pid" || return 0
+  injected "$pid" && return 0
+  [ -f "$JS" ] || { log "нет run.js — перевод не подключён (выберите перевод в лаунчере)"; return 0; }
+
+  # метки умерших процессов убираем, свою ставим атомарно; в метке — время старта
+  # процесса, чтобы pid, доставшийся новой игре после перезагрузки, не считался занятым
+  st=$(cut -d' ' -f22 "/proc/$pid/stat" 2>/dev/null)
+  for m in "$DIR"/inj-*; do
+    [ -d "$m" ] || continue
+    mp=${m##*/inj-}
+    if ! kill -0 "$mp" 2>/dev/null || [ "$(cat "$m/start" 2>/dev/null)" != "$(cut -d' ' -f22 "/proc/$mp/stat" 2>/dev/null)" ]; then
+      rm -rf "$m"
+    fi
+  done
+  mkdir "$DIR/inj-$pid" 2>/dev/null || return 0
+  echo "$st" > "$DIR/inj-$pid/start"
+
+  i=0
+  while [ $i -lt 90 ]; do
+    grep -q libil2cpp.so /proc/$pid/maps 2>/dev/null && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+    i=$((i+1))
+  done
+  kill -0 "$pid" 2>/dev/null || return 0
+
+  log "игра стартовала: pid=$pid, подключаю перевод"
+  "$INJ" -p "$pid" -s "$JS" -e >> "$LOG" 2>&1
+  code=$?
+  log "инжектор pid=$pid, код $code"
+  if [ $code -eq 0 ]; then
+    echo "ready $pid" > "$STATUS"
+  else
+    rm -rf "$DIR/inj-$pid"     # не получилось — следующий подхват попробует снова
+  fi
+}
+
+# Игра могла стартовать раньше watcher'а (загрузка, перезапуск модуля) — подхватываем.
+catch_up() {
+  for pid in $(pidof "$GAME" 2>/dev/null); do inject_pid "$pid"; done
+}
+
+catch_up
+
+# канал запуска игры: событие am_proc_start.
+# -T 1: без старого содержимого буфера, только новые события.
+# Цикл в фоне, а здесь — wait: sh выполняет обработчик TERM только после
+# завершения команды переднего плана, а logcat | while не завершается никогда.
+(
+  while true; do
+    logcat -b events -T 1 -s am_proc_start 2>/dev/null | while read -r line; do
+      case "$line" in
+        *"$GAME"*) ;;
+        *) continue ;;
+      esac
+      fields=$(echo "$line" | sed -n 's/.*: \[\(.*\)\]$/\1/p')
+      pid=$(echo "$fields" | cut -d, -f2 | tr -d ' ')
+      [ -n "$pid" ] && inject_pid "$pid"
+    done
+    log "logcat отвалился, перезапуск через 3 с"
+    sleep 3
+    catch_up
+  done
+) &
+LOGCAT_PID=$!
+
+# если один из каналов умрёт — выходим целиком, надзиратель из service.sh поднимет заново
+while kill -0 "$INOTIFY_PID" 2>/dev/null && kill -0 "$LOGCAT_PID" 2>/dev/null; do
+  wait "$LOGCAT_PID"
 done
+log "канал событий завершился — перезапуск watcher'а"
+exit 1

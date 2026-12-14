@@ -63,6 +63,35 @@ public class RuServer {
         return token;
     }
 
+    /* ---------------- один сервер на процесс: его поднимает и экран, и служба ---------------- */
+
+    private static RuServer shared;
+
+    /**
+     * Сервер процесса. Создаётся при первом обращении — из MainActivity или из Fgs, когда
+     * система сама перезапускает службу после убийства процесса (тогда же продолжается перевод).
+     */
+    public static synchronized RuServer obtain(Context c) {
+        if (shared == null || shared.port < 0) {
+            shared = new RuServer(c);
+            shared.start();
+            shared.translate.resumeIfInterrupted();
+        }
+        return shared;
+    }
+
+    /** Экран закрыт: гасим сервер, если он ничем не занят (иначе он доработает в службе). */
+    public static synchronized void release(RuServer s) {
+        if (s == null || s != shared || s.isBusy()) return;
+        s.stop();
+        shared = null;
+        if (Fgs.server == s) Fgs.server = null;
+    }
+
+    public int port() {
+        return port;
+    }
+
     public boolean isBusy() {
         return translate.state.running || jobRunning;
     }
@@ -87,13 +116,13 @@ public class RuServer {
         Thread rb = new Thread(new Runnable() {
             @Override
             public void run() {
-                injector.rebuild(store);
+                injector.rebuildIfStale(store);
             }
         });
         rb.setDaemon(true);
         rb.start();
 
-        Updater.startLoop(this.ctx, this);
+        Updater.startLoop(this.ctx);
     }
 
     /** Долгие операции — в фоне: страница не должна ждать. */

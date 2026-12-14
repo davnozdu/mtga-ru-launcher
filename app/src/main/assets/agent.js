@@ -208,10 +208,25 @@ function start() {
     } catch (e) { /* не критично */ }
   }
 
+  /*
+   * Повторные попытки дорогих поисков (findClass обходит все сборки il2cpp) — не чаще раза
+   * в 2 с и не больше 30 раз: хуки срабатывают тысячи раз в секунду, и неудачный поиск
+   * на каждом выводе текста съедал бы CPU игры.
+   */
+  const tries = Object.create(null);
+  function mayTry(key) {
+    const t = tries[key] || (tries[key] = { n: 0, at: 0 });
+    const now = Date.now();
+    if (t.n >= 30 || now - t.at < 2000) return false;
+    t.n++; t.at = now;
+    return true;
+  }
+
   /* --- имя UnityEngine.Object (нужно только для шрифт-фикса) --- */
   let nameFn = null, nameMi = null;
   function initObjName() {
     if (nameFn) return true;
+    if (!mayTry('objName')) return false;
     const k = findClass('UnityEngine', 'Object');
     if (!k) return false;
     const mi = A.method(k, Memory.allocUtf8String('get_name'), 0);
@@ -277,6 +292,7 @@ function start() {
     if (fontDone.has(key)) return;
 
     if (fallbackFieldOff === null) {
+      if (!mayTry('fontAsset')) return;
       const fk = findClass('TMPro', 'TMP_FontAsset');
       if (!fk) return;
       const lf = A.field(fk, Memory.allocUtf8String('m_FallbackFontAssetTable'));
@@ -290,11 +306,11 @@ function start() {
     if (fallbackFieldOff <= 0) return;
 
     const list = fa.add(fallbackFieldOff).readPointer();
+    // таблица фолбэков — часть ассета шрифта: если её нет или она пустая, смотреть
+    // повторно незачем (раньше здесь на каждом выводе текста шёл managed-вызов get_name)
+    fontDone.add(key);
     if (list.isNull()) return;
-    const faName = objName(fa) || key;
-    if (reorderFallbackList(list, faName, depth)) {
-      fontDone.add(key);
-    }
+    reorderFallbackList(list, objName(fa) || key, depth);
   }
 
   function fixGlobalFallbacks() {
@@ -318,7 +334,7 @@ function start() {
 
   function tryFixFont(self) {
     if (!CFG.fontFix || !self || self.isNull()) return;
-    if (!globalFallbackDone) { try { fixGlobalFallbacks(); } catch (e) { } }
+    if (!globalFallbackDone && mayTry('globalFallback')) { try { fixGlobalFallbacks(); } catch (e) { } }
     if (fontFieldOff === null) {
       const fld = A.field(textKlass, Memory.allocUtf8String('m_fontAsset'));
       fontFieldOff = fld.isNull() ? -1 : A.fieldOff(fld);

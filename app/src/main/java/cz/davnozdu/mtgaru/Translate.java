@@ -68,6 +68,9 @@ public class Translate {
     public volatile int threads = 1;
     public static final int MAX_THREADS = 4;
     private volatile boolean fromScratch = false;
+    /** Продолжение задачи, прерванной убийством процесса: прогресс не сбрасывается. */
+    private volatile boolean resuming = false;
+    private static final int MAX_RESUMES = 3;
 
     public Translate(Context context, PackStore store) {
         this.ctx = context.getApplicationContext();
@@ -167,6 +170,28 @@ public class Translate {
     /* --------------------------------------------------------------- запуск */
 
     public synchronized boolean start(boolean scratch) {
+        return startJob(scratch, false);
+    }
+
+    /**
+     * Если прошлый перевод оборвался вместе с процессом (система убила приложение),
+     * продолжаем его с сохранённого прогресса. Не больше MAX_RESUMES раз подряд — чтобы
+     * не попасть в цикл, если процесс убивает сама задача (например, нехватка памяти).
+     */
+    public synchronized void resumeIfInterrupted() {
+        if (state.running || !prefs.getBoolean("resume", false)) return;
+        int n = prefs.getInt("resume_count", 0);
+        if (n >= MAX_RESUMES) {
+            prefs.edit().putBoolean("resume", false).putInt("resume_count", 0).apply();
+            add("перевод прерывался " + n + " раза подряд — автопродолжение выключено, запустите вручную");
+            return;
+        }
+        prefs.edit().putInt("resume_count", n + 1).commit();
+        add("продолжаю перевод, прерванный закрытием приложения (попытка " + (n + 1) + ")");
+        startJob(prefs.getBoolean("resume_scratch", false), true);
+    }
+
+    private boolean startJob(boolean scratch, boolean resume) {
         if (state.running) return false;
         if (!llm.configured()) {
             state.error = "не задан провайдер, ключ или модель — откройте «Нейросеть» ниже";
@@ -174,6 +199,12 @@ public class Translate {
         }
         cancel = false;
         fromScratch = scratch;
+        resuming = resume;
+        // метка «задача идёт»: снимается в finally; если процесс убьют, она останется
+        android.content.SharedPreferences.Editor ed = prefs.edit()
+                .putBoolean("resume", true).putBoolean("resume_scratch", scratch);
+        if (!resume) ed.putInt("resume_count", 0);
+        ed.commit();
         state.running = true;
         Fgs.start(ctx);   // переводим минутами — процесс не должен замерзать
         state.phase = "подготовка";
@@ -207,6 +238,8 @@ public class Translate {
                                 + ":" + st[i].getLineNumber());
                     }
                 } finally {
+                    // дошли сюда — задача завершилась сама (успех, ошибка или «Остановить»)
+                    prefs.edit().putBoolean("resume", false).putInt("resume_count", 0).apply();
                     state.running = false;
                     state.phase = "простой";
                     Fgs.stopIfIdle(ctx);   // работа кончилась и экран не смотрит — службу гасим
@@ -251,11 +284,13 @@ public class Translate {
         }
         add("непереведённого: " + missing.size());
 
-        Map<String, String> done = fromScratch ? new LinkedHashMap<String, String>() : load(progressFile());
-        if (fromScratch) save(progressFile(), done);
+        // «с нуля» сбрасывает прогресс только при первом запуске, не при продолжении после убийства
+        boolean reset = fromScratch && !resuming;
+        Map<String, String> done = reset ? new LinkedHashMap<String, String>() : load(progressFile());
+        if (reset) save(progressFile(), done);
         // строки, которые модель сознательно оставила по-английски (бренды, имена собственные):
         // не отправляем их повторно при каждом запуске
-        keepEnglish = fromScratch ? new java.util.HashSet<String>() : loadSet(keepFile());
+        keepEnglish = reset ? new java.util.HashSet<String>() : loadSet(keepFile());
         int kept = 0;
 
         List<String> ui = new ArrayList<>();

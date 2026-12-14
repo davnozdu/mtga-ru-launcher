@@ -80,7 +80,7 @@ public final class Updater {
     }
 
     /** Фоновая периодическая проверка (одна на процесс). Не мешает идущему переводу. */
-    public static synchronized void startLoop(final Context context, final RuServer server) {
+    public static synchronized void startLoop(final Context context) {
         if (loopStarted) return;
         loopStarted = true;
         final Context ctx = context.getApplicationContext();
@@ -89,8 +89,9 @@ public final class Updater {
             public void run() {
                 sleep(15000);                  // даём приложению подняться
                 while (true) {
-                    // установка убивает процесс — ждём, пока закончится перевод/сборка
-                    while (server != null && server.isBusy()) sleep(60000);
+                    // установка убивает процесс — ждём, пока закончится перевод/сборка.
+                    // Сервер берём текущий: его могли пересоздать (старый не держим в памяти).
+                    while (busyNow()) sleep(60000);
                     checkAndInstall(ctx, false);
                     sleep(PERIOD_MS);
                 }
@@ -98,6 +99,11 @@ public final class Updater {
         });
         t.setDaemon(true);
         t.start();
+    }
+
+    private static boolean busyNow() {
+        RuServer s = Fgs.server;
+        return s != null && s.isBusy();
     }
 
     /** Ручная проверка по кнопке. */
@@ -146,6 +152,12 @@ public final class Updater {
             if (!part.renameTo(apk)) throw new IOException("не удалось сохранить APK");
 
             verify(ctx, apk, remote);
+
+            // пока качали, мог начаться перевод: установка перезапустит процесс — откладываем
+            if (busyNow()) {
+                setNotice("версия " + remoteName + " скачана — поставлю после окончания перевода");
+                while (busyNow()) sleep(30000);
+            }
 
             if (moduleCanInstall(ctx)) {
                 setNotice("ставлю версию " + remoteName + " через модуль…");
