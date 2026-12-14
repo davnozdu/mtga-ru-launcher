@@ -574,6 +574,12 @@ public class RuServer {
             b.append("<div class=muted style='margin-bottom:6px'>Активный перевод: <b>")
                     .append(esc(act.name)).append("</b> · ").append(act.pairs).append(" пар</div>");
             b.append("<form method=post action=/launch><button class=big>▶ Запустить игру с переводом</button></form>");
+            if (launched && launchNotice != null) {
+                // сообщение прямо под кнопкой: раньше оно уходило в самый низ страницы
+                boolean okLaunch = launchNotice.startsWith("Игра запускается");
+                b.append("<div class='").append(okLaunch ? "ok" : "warn").append("' style='margin-top:8px'>")
+                        .append(esc(launchNotice)).append("</div>");
+            }
             b.append("<div class=muted style='margin-top:8px'>Модуль KernelSU подключает перевод при старте процесса игры. Если MTG Arena уже открыта без перевода — закройте её полностью и запустите снова.</div>");
         }
         b.append("</div>");
@@ -677,9 +683,6 @@ public class RuServer {
         }
         b.append("</div>");
 
-        if (launched && launchNotice != null) {
-            b.append("<div class='card ok'>").append(esc(launchNotice)).append("</div>");
-        }
         if (jobNotice != null && !jobNotice.isEmpty()) {
             b.append("<div class='card muted'>").append(esc(jobNotice)).append("</div>");
         }

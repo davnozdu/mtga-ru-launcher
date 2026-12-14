@@ -11,6 +11,11 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
+    <!-- Android 11+: без этого система прячет от лаунчера игру, и её нельзя запустить кнопкой -->
+    <queries>
+        <package android:name="com.wizards.mtga" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:label="MTGA RU"
@@ -36,6 +41,15 @@
         <receiver
             android:name=".UpdateReceiver"
             android:exported="false" />
+
+        <!-- после обновления приложения: пересобрать run.js с новым агентом, не дожидаясь открытия -->
+        <receiver
+            android:name=".ReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".Fgs"

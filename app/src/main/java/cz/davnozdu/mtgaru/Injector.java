@@ -128,10 +128,14 @@ public class Injector {
 
         PackageManager pm = ctx.getPackageManager();
         Intent i = pm.getLaunchIntentForPackage(RuServer.GAME);
-        if (i == null) return "MTG Arena (com.wizards.mtga) не установлена";
+        if (i == null) return "MTG Arena (com.wizards.mtga) не найдена: она не установлена или система скрывает её от приложения";
 
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        ctx.startActivity(i);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        try {
+            ctx.startActivity(i);
+        } catch (RuntimeException e) {
+            return "Не удалось запустить игру: " + e.getMessage();
+        }
         return "Игра запускается. Перевод подключит модуль KernelSU при старте процесса (если игра уже была открыта без перевода — закройте её полностью и запустите снова).";
     }
 
