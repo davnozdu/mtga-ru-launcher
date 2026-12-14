@@ -407,12 +407,12 @@ public class RuServer {
         b.append("<input type=text name=base id=base value='").append(esc(baseNow)).append("' placeholder='https://api.deepseek.com/v1'>");
         b.append("<label>Ключ</label><input type=password name=key value='").append(esc(llm.key())).append("' placeholder='sk-…'>");
         b.append("<label>Модель</label>");
-        java.util.List<String> ms = modelsCache;
-        if (ms != null && !ms.isEmpty()) {
+        java.util.List<String> modelList = modelsCache;
+        if (modelList != null && !modelList.isEmpty()) {
             b.append("<select name=model>");
-            for (int i = 0; i < ms.size(); i++) {
-                b.append("<option").append(ms.get(i).equals(llm.model()) ? " selected" : "").append(">")
-                        .append(esc(ms.get(i))).append("</option>");
+            for (int i = 0; i < modelList.size(); i++) {
+                b.append("<option").append(modelList.get(i).equals(llm.model()) ? " selected" : "").append(">")
+                        .append(esc(modelList.get(i))).append("</option>");
             }
             b.append("</select>");
         } else {
