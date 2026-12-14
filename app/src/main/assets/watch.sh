@@ -6,6 +6,9 @@
 #   run.js          словарь+агент (пишет приложение)
 #   db-request      запрос на копирование баз игры
 #   db/             сюда копируются базы
+#   update-request  запрос на установку update.apk (обновление лаунчера)
+#   update-status   результат: ok / fail: …
+#   module-caps     что умеет этот модуль (приложение по нему выбирает способ обновления)
 #   module.log      лог модуля
 #   module-status   состояние
 #
@@ -13,6 +16,7 @@
 # и на inotifyd (появление файла-запроса).
 
 GAME=com.wizards.mtga
+APP=cz.davnozdu.mtgaru
 DIR=/data/adb/mtga-ru
 APPDIR=/sdcard/Android/data/cz.davnozdu.mtgaru/files
 DBROOT=/sdcard/Android/data/com.wizards.mtga/files/Downloads/Raw
@@ -31,10 +35,17 @@ fi
 echo $$ > "$DIR/watch.pid"
 INOTIFY_PID=""
 cleanup() {
-  [ -n "$INOTIFY_PID" ] && kill "$INOTIFY_PID" 2>/dev/null
+  if [ -n "$INOTIFY_PID" ]; then
+    # сначала дети подоболочки (inotifyd и цикл чтения), затем она сама
+    pkill -P "$INOTIFY_PID" 2>/dev/null
+    kill "$INOTIFY_PID" 2>/dev/null
+    INOTIFY_PID=""
+  fi
   rm -f "$DIR/watch.pid"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# в sh обработчик TERM/INT не завершает скрипт сам — выходим явно
+trap 'cleanup; exit 0' INT TERM
 
 # ждём монтирования /sdcard после перезагрузки
 while [ ! -d /sdcard/Android/data ]; do
@@ -44,6 +55,7 @@ mkdir -p "$APPDIR"
 
 log "watcher start (pid $$)"
 echo "watching $$" > "$STATUS"
+echo "update" > "$APPDIR/module-caps"
 
 collect() {
   [ -f "$APPDIR/db-request" ] || return 0
@@ -68,16 +80,50 @@ collect() {
   echo "dbs $(date +%s)" > "$STATUS"
 }
 
+# Обновление лаунчера: APK скачал и проверил сам лаунчер (sha256, подпись).
+# pm install -r не даст поставить APK с другим ключом поверх установленного,
+# а --pkg — подсунуть под видом обновления другой пакет.
+install_update() {
+  [ -f "$APPDIR/update-request" ] || return 0
+  rm -f "$APPDIR/update-request"
+  apk="$APPDIR/update.apk"
+  if [ ! -f "$apk" ]; then
+    echo "fail: нет update.apk" > "$APPDIR/update-status"
+    return 0
+  fi
+  size=$(stat -c %s "$apk" 2>/dev/null)
+  log "обновление лаунчера: $size байт"
+  # через pipe, а не перенаправлением: файл с /sdcard system_server может не прочитать (SELinux)
+  out=$(cat "$apk" | pm install -r --pkg "$APP" -S "$size" 2>&1)
+  code=$?
+  log "pm install: код $code, $out"
+  case "$out" in
+    *Success*)
+      rm -f "$apk"
+      echo "ok $(date +%s)" > "$APPDIR/update-status"
+      ;;
+    *)
+      # APK не трогаем: приложение попробует системный установщик
+      echo "fail: $(echo "$out" | tail -1)" > "$APPDIR/update-status"
+      ;;
+  esac
+}
+
 collect
+install_update
 
 # канал запросов: появление файла db-request
 (
   while true; do
     # вывод inotifyd: "<событие>\t<каталог>\t<файл>"
     inotifyd - "$APPDIR" 2>/dev/null | while IFS="$(printf '\t')" read -r ev dir file; do
-      case "$ev:$file" in *[wny]*:db-request) collect ;; esac
+      case "$ev:$file" in
+        *[wny]*:db-request) collect ;;
+        *[wny]*:update-request) install_update ;;
+      esac
     done
     collect
+    install_update
     sleep 5
   done
 ) &

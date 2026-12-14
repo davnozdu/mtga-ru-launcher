@@ -86,7 +86,8 @@ public class MainActivity extends Activity {
                     + "Не удалось занять порт для локального интерфейса.</body></html>",
                     "text/html; charset=utf-8", "UTF-8");
         } else {
-            web.loadUrl("http://127.0.0.1:" + port + "/");
+            // токен сессии уходит в cookie; без него сервер не отвечает другим приложениям и сайтам
+            web.loadUrl("http://127.0.0.1:" + port + "/auth?t=" + server.token());
         }
 
         setContentView(web, new ViewGroup.LayoutParams(
@@ -148,11 +149,21 @@ public class MainActivity extends Activity {
         super.onResume();
         Fgs.visible = true;
         Fgs.start(this);
+        Intent confirm = Updater.pendingConfirm;
+        if (confirm != null) {
+            Updater.pendingConfirm = null;
+            try {
+                startActivity(confirm);
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     @Override
     protected void onPause() {
         Fgs.visible = false;
+        // свернули без фоновой работы — уведомление службы не нужно
+        Fgs.stopIfIdle(this);
         super.onPause();
     }
 
@@ -164,7 +175,7 @@ public class MainActivity extends Activity {
         }
         Fgs.visible = false;
         boolean busy = server != null && server.isBusy();
-        Fgs.stopIfIdle(this, busy);
+        Fgs.stopIfIdle(this);
         if (!busy && server != null) {
             synchronized (MainActivity.class) {
                 if (sharedServer == server) {

@@ -159,7 +159,7 @@ public class Translate {
                 } finally {
                     state.running = false;
                     state.phase = "простой";
-                    Fgs.stopIfIdle(ctx, false);   // работа кончилась и экран не смотрит — службу гасим
+                    Fgs.stopIfIdle(ctx);   // работа кончилась и экран не смотрит — службу гасим
                     if (wl != null && wl.isHeld()) {
                         try {
                             wl.release();
@@ -269,7 +269,9 @@ public class Translate {
         module.requestDbs();
         long deadline = System.currentTimeMillis() + 180000L;
         while (System.currentTimeMillis() < deadline && !cancel) {
-            boolean statusUpdated = statusFile.exists() && statusFile.lastModified() > prevStatusTs;
+            // "dbs <ts>" модуль пишет только после копирования баз; "watching" при рестарте watcher'а не считается
+            boolean statusUpdated = statusFile.exists() && statusFile.lastModified() > prevStatusTs
+                    && readHead(statusFile).startsWith("dbs");
             boolean filesUpdated = ui.exists() && ui.length() > 1024 && cards.exists() && cards.length() > 1024
                     && (ui.lastModified() > prevUiTs || cards.lastModified() > prevCardsTs || statusUpdated);
             if (filesUpdated) {
@@ -400,7 +402,7 @@ public class Translate {
                 batchFailed++;
                 continue;
             }
-            ru = ru.replace('\n', ' ').replace('\r', ' ').trim();
+            ru = fitNewlines(en, ru);
             Rules.Verdict verdict = Rules.check(id, en, ru);
             if (!verdict.ok) {
                 if (verdict.reason.startsWith("текст правил не влезает")) {
@@ -505,7 +507,7 @@ public class Translate {
             String id = ids.get(i);
             String ru = got.get(id);
             if (ru == null || ru.trim().isEmpty()) continue;
-            ru = ru.replace('\n', ' ').replace('\r', ' ').trim();
+            ru = fitNewlines(missing.get(id), ru);
             if (Rules.check(id, missing.get(id), ru).ok) fixed.put(id, ru);
         }
         add("сокращено под рамку: " + fixed.size() + " из " + ids.size());
@@ -584,8 +586,8 @@ public class Translate {
             }
             char n = s.charAt(++i);
             switch (n) {
-                case 'n': b.append(' '); break;
-                case 'r': b.append(' '); break;
+                case 'n': b.append('\n'); break;
+                case 'r': b.append('\r'); break;
                 case 't': b.append(' '); break;
                 case '"': b.append('"'); break;
                 case '\\': b.append('\\'); break;
@@ -608,18 +610,21 @@ public class Translate {
         return b.toString();
     }
 
-    /** Разметка и плейсхолдеры должны совпасть по количеству. */
-    private static boolean compatible(String en, String ru) {
-        return count(en, '{') == count(ru, '{')
-                && count(en, '}') == count(ru, '}')
-                && count(en, '<') == count(ru, '<')
-                && count(en, '>') == count(ru, '>');
-    }
-
-    private static int count(String s, char c) {
-        int n = 0;
-        for (int i = 0; i < s.length(); i++) if (s.charAt(i) == c) n++;
-        return n;
+    /**
+     * Переводы строк в ответе модели: у однострочного оригинала склеиваем в одну строку,
+     * у многострочного (несколько способностей, режимы «Выберите одно —») сохраняем и
+     * приводим к стилю оригинала (LF или CRLF). Влезание в рамку потом проверяет Rules.fitsFrame.
+     */
+    static String fitNewlines(String en, String ru) {
+        String t = ru.replace("\r\n", "\n").replace('\r', '\n').trim();
+        if (Rules.newlines(en) == 0) return t.replace('\n', ' ').replaceAll(" {2,}", " ");
+        StringBuilder b = new StringBuilder(t.length());
+        String[] parts = t.split("\n", -1);
+        for (int i = 0; i < parts.length; i++) {
+            if (i > 0) b.append(en.contains("\r\n") ? "\r\n" : "\n");
+            b.append(parts[i].trim());
+        }
+        return b.toString();
     }
 
     private static boolean hasLetters(String s) {
@@ -631,6 +636,16 @@ public class Translate {
 
     private static String cut(String s) {
         return s.length() > 60 ? s.substring(0, 60) + "…" : s;
+    }
+
+    private static String readHead(File f) {
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] buf = new byte[64];
+            int n = in.read(buf);
+            return n > 0 ? new String(buf, 0, n, StandardCharsets.UTF_8).trim() : "";
+        } catch (IOException e) {
+            return "";
+        }
     }
 
     private static void sleep(long ms) {

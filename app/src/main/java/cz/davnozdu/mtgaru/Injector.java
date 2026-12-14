@@ -25,38 +25,40 @@ public class Injector {
         this.module = new Module(this.ctx);
     }
 
-    public String launchWithActive(PackStore store) {
-        String slug = store.active();
-        if (slug == null) return "Сначала выберите перевод";
+    private static final Object LOCK = new Object();
 
-        String dict;
-        try {
-            dict = store.activeJson();
-        } catch (IOException e) {
-            return "Не читается выбранный пак: " + e.getMessage();
-        }
+    /**
+     * Пересобирает run.js (словарь активного перевода + агент) во внешнем каталоге — его
+     * подключает модуль при любом старте игры, в том числе не через лаунчер. Вызывается при
+     * каждой смене активного перевода. Нет активного перевода — run.js удаляется, чтобы модуль
+     * не подключал удалённый или старый словарь.
+     *
+     * @return null при успехе, иначе текст ошибки
+     */
+    public String rebuild(PackStore store) {
+        synchronized (LOCK) {
+            File runJs = new File(module.ext(), "run.js");
+            File tmpJs = new File(module.ext(), "run.js.tmp");
+            if (store.active() == null) {
+                runJs.delete();
+                return null;
+            }
 
-        String agent;
-        try {
-            agent = readAsset("agent.js");
-        } catch (IOException e) {
-            return "В APK нет агента (assets/agent.js): " + e.getMessage();
-        }
+            String dict;
+            try {
+                dict = store.activeJson();
+            } catch (IOException e) {
+                return "Не читается выбранный пак: " + e.getMessage();
+            }
 
-        File runJs = new File(module.ext(), "run.js");
-        File tmpJs = new File(module.ext(), "run.js.tmp");
-        try (FileOutputStream out = new FileOutputStream(tmpJs)) {
-            out.write(("var __RU_DICT__ = ").getBytes(StandardCharsets.UTF_8));
-            out.write(dict.getBytes(StandardCharsets.UTF_8));
-            out.write(";\n".getBytes(StandardCharsets.UTF_8));
-            out.write(agent.getBytes(StandardCharsets.UTF_8));
-            out.flush();
-        } catch (IOException e) {
-            tmpJs.delete();
-            return "Не удалось собрать run.js: " + e.getMessage();
-        }
-        if (!tmpJs.renameTo(runJs)) {
-            try (FileOutputStream out = new FileOutputStream(runJs)) {
+            String agent;
+            try {
+                agent = readAsset("agent.js");
+            } catch (IOException e) {
+                return "В APK нет агента (assets/agent.js): " + e.getMessage();
+            }
+
+            try (FileOutputStream out = new FileOutputStream(tmpJs)) {
                 out.write(("var __RU_DICT__ = ").getBytes(StandardCharsets.UTF_8));
                 out.write(dict.getBytes(StandardCharsets.UTF_8));
                 out.write(";\n".getBytes(StandardCharsets.UTF_8));
@@ -64,10 +66,24 @@ public class Injector {
                 out.flush();
             } catch (IOException e) {
                 tmpJs.delete();
-                return "Не удалось записать run.js: " + e.getMessage();
+                return "Не удалось собрать run.js: " + e.getMessage();
             }
-            tmpJs.delete();
+            if (!tmpJs.renameTo(runJs)) {
+                runJs.delete();
+                if (!tmpJs.renameTo(runJs)) {
+                    tmpJs.delete();
+                    return "Не удалось записать run.js";
+                }
+            }
+            return null;
         }
+    }
+
+    public String launchWithActive(PackStore store) {
+        if (store.active() == null) return "Сначала выберите перевод";
+
+        String err = rebuild(store);
+        if (err != null) return err;
 
         PackageManager pm = ctx.getPackageManager();
         Intent i = pm.getLaunchIntentForPackage(RuServer.GAME);

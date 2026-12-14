@@ -51,6 +51,18 @@ public class RuServer {
     private volatile String jobNotice = null;
     private volatile String launchNotice = null;
 
+    /**
+     * Секрет сессии. Сервер слушает 127.0.0.1, куда может постучаться любое приложение на телефоне
+     * и (через DNS rebinding) любой сайт. Поэтому каждый запрос должен нести этот токен:
+     * WebView получает его в cookie через /auth, ссылки на скачивание — в параметре t.
+     */
+    private final String token;
+    private static final String COOKIE = "mtgaru";
+
+    public String token() {
+        return token;
+    }
+
     public boolean isBusy() {
         return translate.state.running || jobRunning;
     }
@@ -64,6 +76,24 @@ public class RuServer {
         this.llm = new Llm(this.ctx);
         this.translate = new Translate(this.ctx, this.store);
         this.cards = new Cards(this.ctx, this.store);
+        byte[] rnd = new byte[16];
+        new java.security.SecureRandom().nextBytes(rnd);
+        StringBuilder t = new StringBuilder();
+        for (byte x : rnd) t.append(String.format(Locale.US, "%02x", x & 0xff));
+        this.token = t.toString();
+        Fgs.server = this;
+
+        // после обновления APK в run.js может лежать старый агент — пересобираем в фоне
+        Thread rb = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                injector.rebuild(store);
+            }
+        });
+        rb.setDaemon(true);
+        rb.start();
+
+        Updater.startLoop(this.ctx, this);
     }
 
     /** Долгие операции — в фоне: страница не должна ждать. */
@@ -86,6 +116,7 @@ public class RuServer {
                     jobNotice = name + ": " + e.getMessage();
                 } finally {
                     jobRunning = false;
+                    Fgs.stopIfIdle(ctx);
                 }
             }
         });
@@ -177,6 +208,32 @@ public class RuServer {
                 }
             }
 
+            // защита от DNS rebinding: страница должна быть открыта именно по 127.0.0.1/localhost
+            String host = headers.get("host");
+            if (host == null || !(host.equals("127.0.0.1:" + port) || host.equals("localhost:" + port))) {
+                send(s, 403, "text/plain; charset=utf-8", "forbidden host".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            Map<String, String> q = parseQuery(query);
+            if ("GET".equals(method) && "/auth".equals(route)) {
+                if (token.equals(q.get("t"))) {
+                    OutputStream out = s.getOutputStream();
+                    out.write(("HTTP/1.1 303 See Other\r\nLocation: /\r\n"
+                            + "Set-Cookie: " + COOKIE + "=" + token + "; Path=/; HttpOnly; SameSite=Strict\r\n"
+                            + "Content-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+                    out.flush();
+                } else {
+                    send(s, 403, "text/plain; charset=utf-8", "bad token".getBytes(StandardCharsets.UTF_8));
+                }
+                return;
+            }
+            if (!authorized(headers, q)) {
+                send(s, 403, "text/plain; charset=utf-8",
+                        "Нет доступа. Откройте интерфейс из приложения MTGA RU.".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
             if ("POST".equals(method) && !isLocalOrigin(headers)) {
                 send(s, 403, "text/plain; charset=utf-8", "forbidden origin".getBytes(StandardCharsets.UTF_8));
                 return;
@@ -190,11 +247,26 @@ public class RuServer {
                 } catch (NumberFormatException ignored) {
                 }
             }
-            byte[] body = readBody(in, (int) Math.min(len, (long) MAX_BODY));
+            if (len > MAX_BODY) {
+                // не читаем и не режем молча: обрезанный zip дал бы невнятную «ошибку разбора»
+                String msg = "Файл слишком большой: " + (len / 1024 / 1024) + " МБ, предел "
+                        + (MAX_BODY / 1024 / 1024) + " МБ.";
+                // дочитываем тело в никуда, иначе сокет закроется с RST и WebView покажет ошибку сети
+                byte[] skip = new byte[65536];
+                long left = len;
+                while (left > 0) {
+                    int n = in.read(skip, 0, (int) Math.min(skip.length, left));
+                    if (n < 0) break;
+                    left -= n;
+                }
+                send(s, 413, "text/html; charset=utf-8", page(msg, false).getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            byte[] body = readBody(in, (int) Math.max(0, len));
 
             if ("GET".equals(method) && "/".equals(route)) {
                 send(s, 200, "text/html; charset=utf-8",
-                        page(null, query.contains("launched=1")).getBytes(StandardCharsets.UTF_8));
+                        page(null, query.contains("launched=1"), intOr(q.get("upd"), 0)).getBytes(StandardCharsets.UTF_8));
             } else if ("GET".equals(method) && "/log".equals(route)) {
                 send(s, 200, "text/plain; charset=utf-8", injector.readLog().getBytes(StandardCharsets.UTF_8));
             } else if ("POST".equals(method) && "/upload".equals(route)) {
@@ -326,7 +398,7 @@ public class RuServer {
                 redirectTo(s, "/?job=1");
             } else if ("GET".equals(method) && "/cards".equals(route)) {
                 send(s, 200, "text/html; charset=utf-8",
-                        pageCards(parseQuery(query), null).getBytes(StandardCharsets.UTF_8));
+                        pageCards(q, null).getBytes(StandardCharsets.UTF_8));
             } else if ("POST".equals(method) && "/pair_save".equals(route)) {
                 Map<String, String> f = form(body);
                 String msg;
@@ -350,6 +422,9 @@ public class RuServer {
             } else if ("POST".equals(method) && "/delete".equals(route)) {
                 store.delete(form(body).get("name"));
                 redirect(s);
+            } else if ("POST".equals(method) && "/app_update".equals(route)) {
+                Updater.checkNow(ctx);
+                redirectTo(s, "/?upd=1");
             } else if ("POST".equals(method) && "/launch".equals(route)) {
                 launchNotice = injector.launchWithActive(store);
                 redirectTo(s, "/?launched=1");
@@ -404,12 +479,24 @@ public class RuServer {
 
     /* --------------------------------------------------------------- HTML-страница */
 
+    private static int intOr(String s, int def) {
+        try {
+            return s == null ? def : Integer.parseInt(s.trim());
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
     private String page(String notice, boolean launched) {
+        return page(notice, launched, 0);
+    }
+
+    /** @param upd >0 — идёт ручная проверка обновления: страница перезагружается до 20 раз. */
+    private String page(String notice, boolean launched, int upd) {
         String active = store.active();
         StringBuilder b = new StringBuilder();
         b.append("<!doctype html><html lang=ru><head><meta charset=utf-8>");
         b.append("<meta name=viewport content='width=device-width,initial-scale=1'>");
-        if (launched) b.append("<meta http-equiv=refresh content=4>");
         b.append("<title>MTGA RU</title><style>");
         b.append("*{box-sizing:border-box}html{-webkit-text-size-adjust:100%;text-size-adjust:100%}");
         b.append("body{background:#101010;color:#e8e8e8;font:15px/1.45 -apple-system,Roboto,sans-serif;margin:0 auto;padding:16px;max-width:820px;overflow-wrap:anywhere}");
@@ -510,7 +597,9 @@ public class RuServer {
         b.append("</select>");
         b.append("<label>Адрес API (базовый, до /chat/completions)</label>");
         b.append("<input type=text name=base id=base value='").append(esc(baseNow)).append("' placeholder='https://api.deepseek.com/v1'>");
-        b.append("<label>Ключ</label><input type=password name=key value='").append(esc(llm.key())).append("' placeholder='sk-…'>");
+        // ключ в страницу не выводим: пустое поле при сохранении = оставить прежний
+        b.append("<label>Ключ</label><input type=password name=key value='' autocomplete=off placeholder='")
+                .append(llm.key().isEmpty() ? "sk-…" : "ключ сохранён — оставьте пустым, чтобы не менять").append("'>");
         b.append("<label>Модель</label>");
         java.util.List<String> modelList = modelsCache == null ? llm.savedModels() : modelsCache;
         if (modelList != null && !modelList.isEmpty()) {
@@ -544,7 +633,7 @@ public class RuServer {
         b.append("выбрать <code>").append(esc(module.ext().getAbsolutePath() + "/" + Module.ZIP)).append("</code>, затем перезагрузка.</div>");
         b.append("<form method=post action=/module style='display:inline'><button>Собрать файл модуля</button></form> ");
         if (new File(module.ext(), Module.ZIP).exists()) {
-            b.append("<a href='/module.zip' style='color:#7ec97e'>скачать zip</a>");
+            b.append("<a href='/module.zip?t=").append(token).append("' style='color:#7ec97e'>скачать zip</a>");
         }
         b.append("</div>");
 
@@ -557,6 +646,17 @@ public class RuServer {
         if (notice != null) {
             b.append("<div class='card ok'>").append(esc(notice)).append("</div>");
         }
+
+        /* --- обновление самого лаунчера --- */
+        b.append("<h2>Обновление приложения</h2><div class=card>");
+        b.append("<div class=muted>Версия ").append(esc(Updater.currentName(ctx))).append(" (")
+                .append(Updater.currentCode(ctx)).append("). Новые версии из GitHub Releases ")
+                .append("проверяются раз в 6 часов и ставятся сами: через модуль KernelSU — молча, ")
+                .append("без модуля — системным установщиком.</div>");
+        String un = Updater.notice();
+        if (un != null) b.append("<div class=ok style='margin-top:6px'>").append(esc(un)).append("</div>");
+        b.append("<form method=post action=/app_update style='margin-top:8px'><button class=gray>Проверить сейчас</button></form>");
+        b.append("</div>");
 
         /* --- загрузка перевода --- */
         b.append("<h2>Загрузить перевод</h2>");
@@ -612,7 +712,7 @@ public class RuServer {
         File zf = export.zipFile();
         if (zf.exists()) {
             b.append("<div class=ok style='margin-top:8px'>Готов archive: ").append(esc(zf.getAbsolutePath()))
-                    .append(" · ").append(zf.length() / 1024).append(" КБ · <a style='color:#7ec97e' href='/export.zip'>скачать</a></div>");
+                    .append(" · ").append(zf.length() / 1024).append(" КБ · <a style='color:#7ec97e' href='/export.zip?t=").append(token).append("'>скачать</a></div>");
         }
         if (exportNotice != null) {
             b.append("<div class=ok>").append(esc(exportNotice)).append("</div>");
@@ -620,9 +720,9 @@ public class RuServer {
         b.append("</div>");
 
         /* --- лог --- */
-        b.append("<h2>Лог агента</h2><pre>").append(esc(injector.readLog())).append("</pre>");
-        b.append("<div class=muted>Требуется root (KernelSU): инъекция в чужой процесс иначе невозможна. ")
-                .append("Разрешение выдаётся один раз и дальше не спрашивается.</div>");
+        b.append("<h2>Лог модуля</h2><pre id=alog>").append(esc(injector.readLog())).append("</pre>");
+        b.append("<div class=muted>Приложению root не нужен: перевод подключает модуль KernelSU ")
+                .append("(root есть только у него). Лог пишет модуль.</div>");
         b.append("<script>");
         b.append("function preset(v){if(v){document.getElementById('base').value=v;}}");
         b.append("var wasRunning=").append(ts.running ? "true" : "false").append(";");
@@ -637,7 +737,19 @@ public class RuServer {
         b.append("if(s.running)setTimeout(poll,2500);");
         b.append("}).catch(function(){if(wasRunning)setTimeout(poll,4000);});}");
         b.append("if(wasRunning)setTimeout(poll,2500);");
-        if (jobRunning) b.append("setTimeout(function(){location.reload()},3000);");
+        if (jobRunning) b.append("setTimeout(function(){location.replace('/')},3000);");
+        if (upd > 0 && upd < 20) {
+            b.append("setTimeout(function(){location.replace('/?upd=").append(upd + 1).append("')},3000);");
+        } else if (upd >= 20) {
+            b.append("history.replaceState(null,'','/');");
+        }
+        if (launched) {
+            // после запуска игры минуту подтягиваем лог модуля, не перезагружая страницу (формы не сбрасываются)
+            b.append("history.replaceState(null,'','/');");
+            b.append("(function(n){function f(){fetch('/log',{cache:'no-store'}).then(function(r){return r.text()})")
+                    .append(".then(function(t){var e=document.getElementById('alog');if(e)e.textContent=t;});")
+                    .append("if(--n>0)setTimeout(f,4000);}setTimeout(f,4000);})(15);");
+        }
         b.append("</script>");
         b.append("</body></html>");
         return b.toString();
@@ -754,7 +866,21 @@ public class RuServer {
         if (f.get("model_custom") != null && !f.get("model_custom").trim().isEmpty()) {
             chosen = f.get("model_custom").trim();
         }
-        llm.save(f.get("base"), f.get("key"), chosen, f.get("prompt"), temp);
+        String key = f.get("key");
+        if (key == null || key.trim().isEmpty()) key = llm.key();   // пустое поле — ключ не меняем
+        llm.save(f.get("base"), key, chosen, f.get("prompt"), temp);
+    }
+
+    private boolean authorized(Map<String, String> headers, Map<String, String> query) {
+        if (token.equals(query.get("t"))) return true;
+        String cookie = headers.get("cookie");
+        if (cookie == null) return false;
+        String[] parts = cookie.split(";");
+        for (int i = 0; i < parts.length; i++) {
+            String c = parts[i].trim();
+            if (c.equals(COOKIE + "=" + token)) return true;
+        }
+        return false;
     }
 
     private static boolean isLocalOrigin(Map<String, String> headers) {

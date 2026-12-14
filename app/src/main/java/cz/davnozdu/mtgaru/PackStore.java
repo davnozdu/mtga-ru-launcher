@@ -157,14 +157,17 @@ public class PackStore {
         String slug = active();
         if (slug == null) throw new IOException("перевод не выбран");
         String prefix = "text".equals(kind) ? "text:" : ("ui".equals(kind) ? "ui:" : "name:");
-        Rules.Verdict v = Rules.check(prefix + "0", en, ru.trim());
+        // textarea присылает CRLF; переводы строк приводим к виду оригинала
+        ru = ru.replace("\r\n", "\n").replace('\r', '\n').trim();
+        if (en.contains("\r\n")) ru = ru.replace("\n", "\r\n");
+        Rules.Verdict v = Rules.check(prefix + "0", en, ru);
         if (!v.ok) return "не сохранено — " + v.reason;
 
         File dir = new File(root, slug);
         org.json.JSONObject o;
         try {
             o = new org.json.JSONObject(activeJson());
-            o.put(en, ru.trim());
+            o.put(en, ru);
         } catch (org.json.JSONException e) {
             throw new IOException("не записалось: " + e.getMessage());
         }
@@ -181,6 +184,7 @@ public class PackStore {
         } catch (Exception ignored) {
         }
         write(new File(dir, "meta.json"), meta.toString().getBytes(StandardCharsets.UTF_8));
+        syncRunJs();
         return "сохранено";
     }
 
@@ -208,6 +212,7 @@ public class PackStore {
         } catch (Exception ignored) {
         }
         write(new File(dir, "meta.json"), meta.toString().getBytes(StandardCharsets.UTF_8));
+        syncRunJs();
         return "удалено";
     }
 
@@ -225,8 +230,15 @@ public class PackStore {
     }
 
     public void setActive(String slug) {
-        if (slug == null || !isValidSlug(slug)) prefs.edit().remove("active").apply();
-        else prefs.edit().putString("active", slug).apply();
+        if (slug == null || !isValidSlug(slug)) prefs.edit().remove("active").commit();
+        else prefs.edit().putString("active", slug).commit();
+        syncRunJs();
+    }
+
+    /** run.js (словарь + агент) для модуля должен всегда соответствовать активному переводу. */
+    private void syncRunJs() {
+        String err = new Injector(ctx).rebuild(this);
+        if (err != null) android.util.Log.w("MTGARU", "run.js: " + err);
     }
 
     public String active() {
@@ -373,16 +385,73 @@ public class PackStore {
         return out;
     }
 
-    /** Ищет первый '=' вне rich-text тегов <...>. */
+    /**
+     * Ищет разделитель '=': первый неэкранированный ('\=' — часть текста в формате XUnity)
+     * и стоящий вне rich-text тегов <...> (LLM пишет '=' внутри тегов без экранирования).
+     */
     private static int findSeparator(String line) {
         int depth = 0;
+        int firstPlain = -1;
         for (int i = 0; i < line.length(); i++) {
             char c = line.charAt(i);
+            if (c == '\\') {
+                i++;                        // экранированный символ пропускаем
+                continue;
+            }
             if (c == '<') depth++;
             else if (c == '>' && depth > 0) depth--;
-            else if (c == '=' && depth == 0) return i;
+            else if (c == '=') {
+                if (depth == 0) return i;
+                if (firstPlain < 0) firstPlain = i;
+            }
         }
-        return line.indexOf('=');
+        return firstPlain;                  // незакрытый '<' в тексте: берём первый неэкранированный '='
+    }
+
+    /** Разделитель regex-строки XUnity: r:"шаблон"=r:"замена". */
+    private static int findRegexSeparator(String line) {
+        for (int i = 0; i + 4 < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '\\') {
+                i++;
+                continue;
+            }
+            if (c == '"' && line.startsWith("\"=r:\"", i)) return i + 1;
+        }
+        return -1;
+    }
+
+    /**
+     * Снимает экранирование XUnity.AutoTranslator: \n \r \t \= \/ \\.
+     * Остальные последовательности (\. \+ \1 в регулярках) оставляем как есть — так делает и XUnity.
+     */
+    static String unescapeXUnity(String s) {
+        if (s.indexOf('\\') < 0) return s;
+        StringBuilder b = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c != '\\' || i + 1 >= s.length()) {
+                b.append(c);
+                continue;
+            }
+            char n = s.charAt(i + 1);
+            switch (n) {
+                case 'n': b.append('\n'); i++; break;
+                case 'r': b.append('\r'); i++; break;
+                case 't': b.append('\t'); i++; break;
+                case '=': b.append('='); i++; break;
+                case '/': b.append('/'); i++; break;
+                case '\\': b.append('\\'); i++; break;
+                default: b.append(c);            // неизвестная последовательность — без изменений
+            }
+        }
+        return b.toString();
+    }
+
+    /** Строка вида r:"..." → содержимое кавычек; иначе null. */
+    private static String regexBody(String s) {
+        if (s.length() >= 4 && s.startsWith("r:\"") && s.endsWith("\"")) return s.substring(3, s.length() - 1);
+        return null;
     }
 
     private static Map<String, String> parseText(String text) {
@@ -395,10 +464,23 @@ public class PackStore {
             if (line.length() == 0) continue;
             String t = line.trim();
             if (t.startsWith("//") || t.startsWith("#")) continue;
+
+            if (line.startsWith("r:\"")) {
+                // регулярное выражение XUnity: храним как "r:<шаблон>" -> "<замена>", агент применяет как RegExp
+                int sep = findRegexSeparator(line);
+                if (sep <= 0) continue;
+                String pat = regexBody(line.substring(0, sep));
+                String rep = regexBody(line.substring(sep + 1));
+                if (pat == null || rep == null || pat.isEmpty() || rep.isEmpty()) continue;
+                out.put(Rules.REGEX_PREFIX + unescapeXUnity(pat), unescapeXUnity(rep));
+                continue;
+            }
+            if (line.startsWith("sr:\"")) continue;   // split-regex XUnity не поддерживаем
+
             int eq = findSeparator(line);
             if (eq <= 0) continue;
-            String k = line.substring(0, eq);
-            String v = line.substring(eq + 1);
+            String k = unescapeXUnity(line.substring(0, eq));
+            String v = unescapeXUnity(line.substring(eq + 1));
             if (k.length() == 0 || v.length() == 0) continue;
             out.put(k, v);
         }

@@ -37,9 +37,13 @@ public class Fgs extends Service {
         }
     }
 
-    /** Гасим только если пользователь не смотрит на приложение и перевода нет. */
-    public static void stopIfIdle(Context c, boolean jobRunning) {
-        if (visible || jobRunning) return;
+    /** Сервер интерфейса: по нему узнаём, идёт ли фоновая работа (перевод, сборка, экспорт). */
+    public static volatile RuServer server = null;
+
+    /** Гасим только если пользователь не смотрит на приложение и никакой работы нет. */
+    public static void stopIfIdle(Context c) {
+        RuServer s = server;
+        if (visible || (s != null && s.isBusy())) return;
         try {
             c.stopService(new Intent(c, Fgs.class));
         } catch (Exception ignored) {

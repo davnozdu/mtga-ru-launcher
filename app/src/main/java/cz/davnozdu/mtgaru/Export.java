@@ -282,7 +282,8 @@ public class Export {
             int n = 0;
             while (it.hasNext() && n < 4000) {
                 String k = it.next();
-                if (k.indexOf('\t') >= 0 || k.indexOf('\n') >= 0) continue;
+                if (k.startsWith(Rules.REGEX_PREFIX)) continue;
+                if (k.indexOf('\t') >= 0 || k.indexOf('\n') >= 0 || k.indexOf('\r') >= 0) continue;
                 b.append(k).append('\t').append(o.optString(k, "").replace("\t", " ")).append('\n');
                 n++;
             }
@@ -298,7 +299,10 @@ public class Export {
         try {
             JSONObject o = new JSONObject(store.activeJson());
             java.util.Iterator<String> it = o.keys();
-            while (it.hasNext()) out.add(norm(it.next()));
+            while (it.hasNext()) {
+                String k = it.next();
+                if (!k.startsWith(Rules.REGEX_PREFIX)) out.add(norm(k));
+            }
         } catch (Exception ignored) {
         }
         return out;

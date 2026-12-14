@@ -54,16 +54,23 @@ const CYR = /[\u0400-\u04FF]/;
 const normKey = (s) => s.replace(TAG, ' ').replace(WS, ' ').trim().toLowerCase();
 
 let NM = null;
+// регулярки из пака (строки XUnity r:"шаблон"=r:"замена" хранятся как ключ "r:шаблон")
+const RX = [];
 function buildNormIndex() {
   NM = Object.create(null);
-  let n = 0;
+  let n = 0, bad = 0;
   for (const k in EX) {
     if (!Object.prototype.hasOwnProperty.call(EX, k)) continue;
+    if (k.startsWith('r:')) {
+      try { RX.push([new RegExp(k.slice(2)), String(EX[k])]); } catch (e) { bad++; }
+      continue;
+    }
     const nk = normKey(k);
     if (!nk || NM[nk] !== undefined) continue;
     NM[nk] = EX[k];
     n++;
   }
+  if (RX.length || bad) say('регулярок из пака: ' + RX.length + (bad ? ', не скомпилировалось ' + bad : ''));
   return n;
 }
 
@@ -90,6 +97,11 @@ function translate(src) {
   if (known !== undefined) return known;
   let out = Object.prototype.hasOwnProperty.call(EX, src) ? EX[src] : undefined;
   if (out === undefined) out = NM[normKey(src)];
+  if (out === undefined) {
+    for (let i = 0; i < RX.length; i++) {
+      if (RX[i][0].test(src)) { out = src.replace(RX[i][0], RX[i][1]); break; }
+    }
+  }
   if (out === undefined) {
     for (let i = 0; i < REGEX.length; i++) {
       if (REGEX[i][0].test(src)) { out = src.replace(REGEX[i][0], REGEX[i][1]); break; }

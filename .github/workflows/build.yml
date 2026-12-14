@@ -44,8 +44,21 @@ jobs:
           chmod 755 app/src/main/jniLibs/arm64-v8a/libfridainject.so
           ls -la app/src/main/jniLibs/arm64-v8a/
 
+      - name: Version
+        id: ver
+        run: |
+          # versionCode растёт с каждой сборкой — по нему лаунчер понимает, что вышло обновление
+          CODE=$((1000 + ${GITHUB_RUN_NUMBER}))
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then NAME="${GITHUB_REF#refs/tags/v}"; else NAME="dev-${GITHUB_RUN_NUMBER}"; fi
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "versionCode=$CODE versionName=$NAME"
+
       - name: Build APK
-        run: gradle --no-daemon assembleDebug
+        run: >
+          gradle --no-daemon assembleDebug
+          -PversionCodeOverride=${{ steps.ver.outputs.code }}
+          -PversionNameOverride=${{ steps.ver.outputs.name }}
 
       - name: Build KernelSU module zip
         run: |
@@ -58,6 +71,11 @@ jobs:
           chmod 755 dist/module/watch.sh dist/module/service.sh dist/module/frida-inject
           (cd dist/module && zip -r ../mtga_ru_module.zip .)
           cp app/build/outputs/apk/debug/app-debug.apk dist/mtga-ru-launcher.apk
+          # манифест для автообновления: лаунчер сверяет versionCode и sha256 перед установкой
+          SHA=$(sha256sum dist/mtga-ru-launcher.apk | cut -d' ' -f1)
+          printf '{"versionCode":%s,"versionName":"%s","sha256":"%s"}\n' \
+            "${{ steps.ver.outputs.code }}" "${{ steps.ver.outputs.name }}" "$SHA" > dist/version.json
+          cat dist/version.json
           ls -lh dist/
 
       - name: Upload artifacts (APK + KernelSU module)
@@ -67,6 +85,7 @@ jobs:
           path: |
             dist/mtga-ru-launcher.apk
             dist/mtga_ru_module.zip
+            dist/version.json
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -75,9 +94,10 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/mtga-ru-launcher.apk dist/mtga_ru_module.zip --clobber
+            gh release upload "$TAG" dist/mtga-ru-launcher.apk dist/mtga_ru_module.zip dist/version.json --clobber
           else
-            gh release create "$TAG" dist/mtga-ru-launcher.apk dist/mtga_ru_module.zip \
+            # не prerelease: автообновление берёт releases/latest
+            gh release create "$TAG" dist/mtga-ru-launcher.apk dist/mtga_ru_module.zip dist/version.json \
               --title "MTGA RU $TAG" \
-              --generate-notes
+              --generate-notes --latest
           fi

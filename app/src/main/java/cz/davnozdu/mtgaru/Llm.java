@@ -49,7 +49,7 @@ public class Llm {
           + "   Ward — Оберег, Hexproof — Порчеустойчивость, Indestructible — Неразрушимость.\n"
           + "4. Имена карт — официальные русские названия; если не знаешь — транслитерация, принятая у нас.\n"
           + "5. CARDNAME — служебный плейсхолдер имени карты, оставлять дословно, не заменять на ~ и не убирать.\n"
-          + "   Переводы строк внутри значения запрещены, только одна строка.\n"
+          + "   Переводы строк (\\n) — ровно там же и столько же, сколько в оригинале; в однострочный текст не добавлять.\n"
           + "6. Ответ — только JSON-объект {\"<id>\":\"<перевод>\"} с теми же id. Без markdown и комментариев.";
 
     private final SharedPreferences p;
@@ -82,10 +82,19 @@ public class Llm {
             "5. CARDNAME — служебный плейсхолдер имени карты, оставлять дословно, не заменять на ~ и не убирать.\n"
           + "   ";
 
+    /** Прежняя формулировка про переводы строк (запрещала их и в многострочных текстах карт). */
+    private static final String OLD_NEWLINE_RULE = "   Переводы строк внутри значения запрещены, только одна строка.\n";
+    private static final String NEW_NEWLINE_RULE =
+            "   Переводы строк (\\n) — ровно там же и столько же, сколько в оригинале; в однострочный текст не добавлять.\n";
+
     public String prompt() {
         String saved = p.getString("prompt", DEFAULT_PROMPT);
-        if (!saved.equals(DEFAULT_PROMPT) && DEFAULT_PROMPT.replace(CARDNAME_RULE, "5. ").equals(saved)) {
-            p.edit().putString("prompt", DEFAULT_PROMPT).apply();   // подтягиваем правку промта
+        if (saved.equals(DEFAULT_PROMPT)) return saved;
+        String prev = DEFAULT_PROMPT.replace(NEW_NEWLINE_RULE, OLD_NEWLINE_RULE);
+        String prevNoCardname = prev.replace(CARDNAME_RULE, "5. ");
+        if (saved.equals(prev) || saved.equals(prevNoCardname)) {
+            // пользователь промт не правил — подтягиваем новую версию по умолчанию
+            p.edit().putString("prompt", DEFAULT_PROMPT).apply();
             return DEFAULT_PROMPT;
         }
         return saved;

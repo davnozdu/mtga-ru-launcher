@@ -10,8 +10,10 @@ android {
         applicationId 'cz.davnozdu.mtgaru'
         minSdk 26
         targetSdk 34
-        versionCode 35
-        versionName "1.24-test"
+        // CI передаёт -PversionCodeOverride=1000+run_number и -PversionNameOverride=<тег>:
+        // номер растёт с каждой сборкой, и автообновление видит новую версию
+        versionCode((project.findProperty('versionCodeOverride') ?: '35').toString().toInteger())
+        versionName((project.findProperty('versionNameOverride') ?: '1.25-dev').toString())
     }
 
     compileOptions {
@@ -20,7 +22,9 @@ android {
     }
 
     signingConfigs {
-        // Стабильный тестовый ключ, чтобы обновления APK ставились поверх без удаления.
+        // ПОСТОЯННЫЙ ключ: им подписана каждая выпущенная версия. Автообновление и Android
+        // ставят новую версию поверх только при той же подписи — ключ менять нельзя,
+        // иначе у всех пользователей обновления перестанут ставиться.
         debug {
             storeFile file('keystore/debug.p12')
             storePassword 'mtgaru'
@@ -36,6 +40,7 @@ android {
         }
         release {
             minifyEnabled false
+            signingConfig signingConfigs.debug   // тот же постоянный ключ
         }
     }
 

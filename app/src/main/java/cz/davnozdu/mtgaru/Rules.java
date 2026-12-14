@@ -17,6 +17,8 @@ public final class Rules {
     public static final int CARD_WIDTH = 38;
     public static final int CARD_LINES = 3;
     public static final String CARD_WIDTH_NOTE = "3 строки по 38 символов";
+    /** Ключ пака с этим префиксом — регулярное выражение (r:"…" из XUnity), значение — замена с $1. */
+    public static final String REGEX_PREFIX = "r:";
     private static final java.util.regex.Pattern TAG = java.util.regex.Pattern.compile("<[^>]{1,40}>");
     private static final java.util.regex.Pattern MANA_PLACEHOLDER = java.util.regex.Pattern.compile("\\{[^}]{1,8}\\}");
 
@@ -150,10 +152,10 @@ public final class Rules {
             v.reason = "пустой перевод";
             return v;
         }
-        if (ru.indexOf('\n') >= 0 || ru.indexOf('\r') >= 0) {
-            v.reason = "перевод строки внутри значения";
-            return v;
-        }
+        if (en.startsWith(REGEX_PREFIX)) return checkRegex(en, ru);
+        // переводы строк разрешены: в текстах карт они есть в оригинале (несколько способностей,
+        // режимы), а переводчики иногда переносят длинную фразу — на рамке это нормально.
+        // Склейку однострочных ответов нейросети делает Translate.fitNewlines.
         if (ru.trim().equals(en.trim())) {
             v.reason = "перевод совпадает с оригиналом";
             return v;
@@ -198,6 +200,38 @@ public final class Rules {
             v.reason = "текст правил не влезает в рамку карты (" + CARD_WIDTH_NOTE
                     + ", у перевода " + lines(ru, CARD_WIDTH) + " строк и " + visible(ru).length() + " симв.)";
             return v;
+        }
+        v.ok = true;
+        return v;
+    }
+
+    /** Число переводов строк (CRLF, LF и одиночный CR считаются за один). */
+    public static int newlines(String s) {
+        if (s == null) return 0;
+        return count(s.replace("\r\n", "\n").replace('\r', '\n'), '\n');
+    }
+
+    /** Регулярка XUnity: шаблон должен компилироваться, замена — быть русской и не ссылаться на лишние группы. */
+    private static Verdict checkRegex(String key, String ru) {
+        Verdict v = new Verdict();
+        String pat = key.substring(REGEX_PREFIX.length());
+        int groups;
+        try {
+            groups = java.util.regex.Pattern.compile(pat).matcher("").groupCount();
+        } catch (Exception e) {
+            v.reason = "регулярное выражение не компилируется";
+            return v;
+        }
+        if (!hasCyrillic(ru)) {
+            v.reason = "в переводе нет кириллицы";
+            return v;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\$(\\d)").matcher(ru);
+        while (m.find()) {
+            if (Integer.parseInt(m.group(1)) > groups) {
+                v.reason = "в замене ссылка на несуществующую группу $" + m.group(1);
+                return v;
+            }
         }
         v.ok = true;
         return v;
