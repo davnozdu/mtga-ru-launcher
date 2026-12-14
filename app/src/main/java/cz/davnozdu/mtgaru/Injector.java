@@ -109,13 +109,35 @@ public class Injector {
         appendLog("\n=== " + new SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US).format(new Date()) + " ===");
         appendLog("инжектор: " + inj + (injFile.exists() ? " (есть)" : " (НЕТ!)"));
 
+        String state = new File(ctx.getCacheDir(), "last_inject").getAbsolutePath();
         String script =
                 "#!/system/bin/sh\n" +
                 "GAME=" + RuServer.GAME + "\n" +
                 "INJ=" + quote(inj) + "\n" +
                 "JS=" + quote(jsPath) + "\n" +
-                "if pidof $GAME >/dev/null 2>&1; then\n" +
-                "  echo 'игра уже запущена без перевода — останавливаю'\n" +
+                "STATE=" + quote(state) + "\n" +
+                "JS_MT=$(stat -c %Y \"$JS\" 2>/dev/null)\n" +
+                "patched() {\n" +
+                "  for t in /proc/$1/task/*/comm; do\n" +
+                "    n=$(cat \"$t\" 2>/dev/null)\n" +
+                "    case \"$n\" in gum-js-loop|pool-frida) return 0;; esac\n" +
+                "  done\n" +
+                "  return 1\n" +
+                "}\n" +
+                "PID=$(pidof $GAME | awk '{print $1}')\n" +
+                "PREV_PID=''; PREV_MT=''\n" +
+                "if [ -f \"$STATE\" ]; then read PREV_PID PREV_MT < \"$STATE\"; fi\n" +
+                "if [ -n \"$PID\" ]; then\n" +
+                "  if [ \"$PID\" = \"$PREV_PID\" ] && [ \"$JS_MT\" = \"$PREV_MT\" ]; then\n" +
+                "    echo 'игра уже запущена с этим переводом — просто открываю'\n" +
+                "    monkey -p $GAME -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1\n" +
+                "    exit 0; fi\n" +
+                "  if patched $PID && [ \"$JS_MT\" = \"$PREV_MT\" ]; then\n" +
+                "    echo 'игра уже с переводом — открываю'\n" +
+                "    monkey -p $GAME -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1\n" +
+                "    echo \"$PID $JS_MT\" > \"$STATE\"\n" +
+                "    exit 0; fi\n" +
+                "  echo 'игра запущена без нужного перевода — останавливаю'\n" +
                 "  am force-stop $GAME\n" +
                 "  i=0\n" +
                 "  while pidof $GAME >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done\n" +
@@ -137,7 +159,9 @@ public class Injector {
                 "done\n" +
                 "echo 'libil2cpp загружен, подключаюсь'\n" +
                 "$INJ -p $PID -s \"$JS\" -e\n" +
-                "echo \"[инжектор завершился: $?]\"\n";
+                "code=$?\n" +
+                "echo \"[инжектор завершился: $code]\"\n" +
+                "if [ $code -eq 0 ]; then echo \"$PID $JS_MT\" > \"$STATE\"; fi\n";
 
         File shFile = new File(ctx.getCacheDir(), "run.sh");
         try {
