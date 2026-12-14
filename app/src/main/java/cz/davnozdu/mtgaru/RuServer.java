@@ -125,7 +125,7 @@ public class RuServer {
 
             if ("GET".equals(method) && "/".equals(route)) {
                 send(s, 200, "text/html; charset=utf-8",
-                        page(false, query.contains("launched=1")).getBytes(StandardCharsets.UTF_8));
+                        page(null, query.contains("launched=1")).getBytes(StandardCharsets.UTF_8));
             } else if ("GET".equals(method) && "/log".equals(route)) {
                 send(s, 200, "text/plain; charset=utf-8", injector.readLog().getBytes(StandardCharsets.UTF_8));
             } else if ("POST".equals(method) && "/upload".equals(route)) {
