@@ -69,7 +69,7 @@ public class Translate {
     public static final int MAX_THREADS = 4;
     private volatile boolean fromScratch = false;
     private static final long SAVE_EVERY_MS = 15000;
-    private long lastSave = 0;   // под lock
+    private volatile long lastSave = 0;   // меняется под lock пачки
     /** Продолжение задачи, прерванной убийством процесса: прогресс не сбрасывается. */
     private volatile boolean resuming = false;
     private static final int MAX_RESUMES = 3;
@@ -336,10 +336,9 @@ public class Translate {
         translate(ui, missing, done, BATCH_SHORT, "интерфейс");
         translate(names, missing, done, BATCH_SHORT, "имена карт");
         translate(texts, missing, done, BATCH_LONG, "тексты карт");
-        synchronized (lock) {           // последняя запись прогресса — без ограничения частоты
-            save(progressFile(), done);
-            saveSet(keepFile(), keepEnglish);
-        }
+        // последняя запись прогресса — без ограничения частоты (все потоки уже завершились)
+        save(progressFile(), done);
+        saveSet(keepFile(), keepEnglish);
 
         if (fromScratch && cancel) {
             add("отменено в режиме «с нуля» — активный перевод не заменён (прогресс сохранён)");
