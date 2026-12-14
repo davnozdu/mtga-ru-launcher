@@ -82,7 +82,8 @@ public class RuServer {
 
     /** Экран закрыт: гасим сервер, если он ничем не занят (иначе он доработает в службе). */
     public static synchronized void release(RuServer s) {
-        if (s == null || s != shared || s.isBusy()) return;
+        // занят работой или в игре показан оригинал (агент спрашивает состояние у сервера) — не гасим
+        if (s == null || s != shared || s.isBusy() || GameOpts.showOriginal(s.ctx)) return;
         s.stop();
         shared = null;
         if (Fgs.server == s) Fgs.server = null;
@@ -245,6 +246,12 @@ public class RuServer {
             }
 
             Map<String, String> q = parseQuery(query);
+            // состояние переключателя «оригинал» для агента в игре: без токена, отдаёт только 0/1
+            if ("GET".equals(method) && "/orig".equals(route)) {
+                send(s, 200, "text/plain; charset=utf-8",
+                        (GameOpts.showOriginal(ctx) ? "1" : "0").getBytes(StandardCharsets.UTF_8));
+                return;
+            }
             if ("GET".equals(method) && "/auth".equals(route)) {
                 if (token.equals(q.get("t"))) {
                     OutputStream out = s.getOutputStream();
@@ -455,6 +462,18 @@ public class RuServer {
             } else if ("POST".equals(method) && "/app_update".equals(route)) {
                 Updater.checkNow(ctx);
                 redirectTo(s, "/?upd=1");
+            } else if ("POST".equals(method) && "/game_opts".equals(route)) {
+                Map<String, String> f = form(body);
+                GameOpts.set(ctx, f.containsKey("marquee"), f.containsKey("original"));
+                injector.rebuild(store);        // настройки живут в run.js
+                Fgs.stopIfIdle(ctx);
+                redirect(s);
+            } else if ("POST".equals(method) && "/orig_toggle".equals(route)) {
+                boolean on = !GameOpts.showOriginal(ctx);
+                GameOpts.setShowOriginal(ctx, on);
+                if (on) Fgs.start(ctx);
+                else Fgs.stopIfIdle(ctx);
+                redirect(s);
             } else if ("POST".equals(method) && "/launch".equals(route)) {
                 launchNotice = injector.launchWithActive(store);
                 redirectTo(s, "/?launched=1");
@@ -581,6 +600,30 @@ public class RuServer {
                         .append(esc(launchNotice)).append("</div>");
             }
             b.append("<div class=muted style='margin-top:8px'>Модуль KernelSU подключает перевод при старте процесса игры. Если MTG Arena уже открыта без перевода — закройте её полностью и запустите снова.</div>");
+        }
+        b.append("</div>");
+
+        /* --- поведение перевода в игре --- */
+        boolean optMarq = GameOpts.marquee(ctx), optOrig = GameOpts.original(ctx);
+        b.append("<h2>В игре</h2><div class=card>");
+        b.append("<form method=post action=/game_opts>");
+        b.append("<label><input type=checkbox name=marquee").append(optMarq ? " checked" : "")
+                .append("> Листать длинный текст</label>");
+        b.append("<div class=muted style='margin-bottom:8px'>Если перевод не влез даже уменьшенным шрифтом, ")
+                .append("поле показывает его частями и переключает часть раз в 3 секунды.</div>");
+        b.append("<label><input type=checkbox name=original").append(optOrig ? " checked" : "")
+                .append("> Переключатель «русский ↔ оригинал»</label>");
+        b.append("<div class=muted style='margin-bottom:8px'>Добавьте в шторку плитку «MTGA: оригинал» ")
+                .append("(шторка → карандаш → перетащить плитку). Нажатие переключает игру на английский и обратно; ")
+                .append("текст на экране меняется при следующей перерисовке — откройте карту крупно или смените экран.</div>");
+        b.append("<button class=gray>Сохранить</button>");
+        b.append("<div class=muted style='margin-top:6px'>Действует со следующего запуска игры. По умолчанию всё выключено.</div>");
+        b.append("</form>");
+        if (optOrig) {
+            boolean showing = GameOpts.showOriginal(ctx);
+            b.append("<form method=post action=/orig_toggle style='margin-top:10px'><button>")
+                    .append(showing ? "Вернуть русский" : "Показать оригинал").append("</button></form>");
+            if (showing) b.append("<div class=warn style='margin-top:6px'>Сейчас в игре показан оригинал.</div>");
         }
         b.append("</div>");
 

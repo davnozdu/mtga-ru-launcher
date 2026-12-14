@@ -51,6 +51,7 @@ public class Injector {
 
             // словарь и агент копируются потоком: 13 МБ словаря не поднимаются в память строкой
             try (OutputStream out = new FileOutputStream(tmpJs)) {
+                out.write(("var __RU_OPTS__ = " + GameOpts.js(ctx) + ";\n").getBytes(StandardCharsets.UTF_8));
                 out.write("var __RU_DICT__ = ".getBytes(StandardCharsets.UTF_8));
                 try (InputStream in = new FileInputStream(dict)) {
                     copy(in, out);
@@ -93,7 +94,8 @@ public class Injector {
     }
 
     private String stamp(File dict) {
-        return Updater.currentCode(ctx) + ":" + dict.getAbsolutePath() + ":" + dict.length() + ":" + dict.lastModified();
+        return Updater.currentCode(ctx) + ":" + dict.getAbsolutePath() + ":" + dict.length() + ":" + dict.lastModified()
+                + ":" + GameOpts.js(ctx);
     }
 
     private static void copy(InputStream in, OutputStream out) throws IOException {

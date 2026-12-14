@@ -26,6 +26,7 @@ const CFG = {
   maxRoots: 2048,     // сколько созданных строк держим от GC
   cacheSize: 40000,
   fontFix: true,      // ставим фирменный RU-фолбэк вперёд: без этого кириллица берётся из JP-шрифта и выглядит растянутой
+  strCacheSize: 4096, // кэш готовых строк il2cpp: одна и та же надпись не создаётся заново
   fit: true,          // режим умещения: русский длиннее английского — поле может уменьшить шрифт
   fitMinScale: 0.7,   // но не мельче 70% от исходного размера
   verbose: false,
@@ -33,6 +34,15 @@ const CFG = {
 };
 
 function say(m) { console.log('[mtga-ru] ' + m); }
+
+// Настройки из лаунчера (вписываются в run.js при сборке). По умолчанию всё выключено.
+//   marquee  — листание текста, который не влез даже уменьшенным шрифтом;
+//   original — переключатель «русский ↔ оригинал» с плитки в шторке.
+let OPTS = {};
+try { if (typeof __RU_OPTS__ !== 'undefined' && __RU_OPTS__) OPTS = __RU_OPTS__; } catch (e) { }
+CFG.marquee = !!OPTS.marquee;
+CFG.original = !!OPTS.original;
+CFG.port = OPTS.port || 8737;
 
 /* ------------------------------------------------------------------ словарь */
 
@@ -53,7 +63,10 @@ if (!EX) {
 const TAG = /<[^<>]{1,120}>/g;   // значки <sprite=… name=… color=…> бывают длиннее 40
 const WS = /\s+/g;
 const CYR = /[\u0400-\u04FF]/;
-const normKey = (s) => s.replace(TAG, ' ').replace(WS, ' ').trim().toLowerCase();
+const LATIN = /[A-Za-z]/;
+// тег убираем без пробела: «named </i>Enterprise<i>.» → «named Enterprise.» (с пробелом выходило
+// «Enterprise .», и цитата не совпадала со словарём); пробелы вокруг тегов в тексте и так есть
+const normKey = (s) => s.replace(TAG, '').replace(WS, ' ').trim().toLowerCase();
 
 let NM = null;
 // регулярки из пака (строки XUnity r:"шаблон"=r:"замена" хранятся как ключ "r:шаблон")
@@ -94,6 +107,7 @@ const REGEX = [
 const memo = new Map();
 function translate(src) {
   if (typeof src !== 'string' || src.length === 0 || src.length > CFG.maxLen) return null;
+  if (!LATIN.test(src)) return null;                    // числа, таймеры, значки — мимо регулярок
   if (CYR.test(src)) return null;                       // уже русский
   const known = memo.get(src);
   if (known !== undefined) return known;
@@ -201,13 +215,33 @@ function start() {
   const textKlass = waitFor(() => findClass('TMPro', 'TMP_Text'), 'TMPro.TMP_Text');
   if (!textKlass) { say('класс TMPro.TMP_Text не найден — остаёмся на английском'); return; }
 
-  /* --- держим созданные строки от сборщика мусора --- */
-  const roots = [];
-  function rootString(p) {
-    try {
-      roots.push(A.rootNew(p, 0));
-      if (roots.length > CFG.maxRoots) A.rootFree(roots.shift());
-    } catch (e) { /* не критично */ }
+  /*
+   * --- кэш готовых строк ---
+   * Раньше на каждый вывод переведённой надписи создавалась новая строка il2cpp (и нагрузка
+   * на сборщик мусора игры). Строки .NET неизменяемы, поэтому одну и ту же можно отдавать
+   * сколько угодно раз: держим её закреплённой, пока она в кэше. Вытеснение лишь снимает
+   * закрепление — поле, которое её показывает, само держит ссылку.
+   */
+  const strCache = new Map();
+  function il2str(text) {
+    const hit = strCache.get(text);
+    if (hit) {
+      strCache.delete(text);          // освежаем позицию (LRU)
+      strCache.set(text, hit);
+      return hit.p;
+    }
+    const p = A.strNew(Memory.allocUtf8String(text));
+    if (p.isNull()) return p;
+    let h = 0;
+    try { h = A.rootNew(p, 0); } catch (e) { }
+    strCache.set(text, { p, h });
+    if (strCache.size > CFG.strCacheSize) {
+      const old = strCache.keys().next().value;
+      const e = strCache.get(old);
+      strCache.delete(old);
+      try { if (e.h) A.rootFree(e.h); } catch (err) { }
+    }
+    return p;
   }
 
   /*
@@ -334,6 +368,7 @@ function start() {
     }
   }
 
+  let lastFa = null;
   function tryFixFont(self) {
     if (!CFG.fontFix || !self || self.isNull()) return;
     if (!globalFallbackDone && mayTry('globalFallback')) { try { fixGlobalFallbacks(); } catch (e) { } }
@@ -343,7 +378,9 @@ function start() {
       if (fontFieldOff <= 0) { say('шрифт-фикс: поле m_fontAsset не найдено, выключаю'); CFG.fontFix = false; return; }
     }
     const fa = self.add(fontFieldOff).readPointer();
-    if (!fa.isNull()) fixFontAsset(fa, 0);
+    if (fa.isNull() || (lastFa !== null && fa.equals(lastFa))) return;   // тот же шрифт, что и в прошлый раз
+    lastFa = fa;
+    fixFontAsset(fa, 0);
   }
 
   /*
@@ -391,14 +428,212 @@ function start() {
     self.add(o.auto).writeU8(1);
   }
 
+  /*
+   * --- дополнительные режимы (по умолчанию выключены) ---
+   * Оба работают из «тика» — хука на функцию, которую движок вызывает каждый кадр в главном
+   * потоке (вызывать методы Unity можно только оттуда). Тик сам по себе почти бесплатный:
+   * работа идёт не чаще раза в 250 мс. Если режимы выключены, тика нет вообще.
+   */
+  let showOrig = false;          // сейчас показываем оригинал
+  let origDirty = false;         // переключили — надо перерисовать отслеживаемые поля
+  const origReg = new Map();     // поле -> { h: слабая ссылка, en: оригинал }
+  const marqReg = new Map();     // поле -> { h: слабая ссылка, mode: прежний overflowMode }
+  const ORIG_MAX = 600, MARQ_MAX = 200;
+  let weakNew = null, weakGet = null;
+  let pageOff = -1, overflowOff = -1, textInfoOff = -1, pageCountOff = -1;
+  let setPageFn = null, setPageMi = null;
+
+  function weakRef(obj) {
+    try { return weakNew(obj, 0); } catch (e) { return 0; }
+  }
+  function target(h) {
+    try { const t = weakGet(h); return t.isNull() ? null : t; } catch (e) { return null; }
+  }
+  function forget(reg, key) {
+    const e = reg.get(key);
+    if (!e) return;
+    reg.delete(key);
+    try { A.rootFree(e.h); } catch (err) { }
+  }
+  function capReg(reg, max) {
+    while (reg.size > max) forget(reg, reg.keys().next().value);
+  }
+
+  function trackOrig(self, src, translatable) {
+    if (!weakNew) return;
+    const key = self.toString();
+    if (!translatable) { if (origReg.has(key)) forget(origReg, key); return; }
+    const e = origReg.get(key);
+    if (e) { e.en = src; return; }
+    const h = weakRef(self);
+    if (!h) return;
+    origReg.set(key, { h, en: src });
+    capReg(origReg, ORIG_MAX);
+  }
+
+  function trackMarquee(self, longer) {
+    if (!setPageFn) return;
+    const key = self.toString();
+    const e = marqReg.get(key);
+    if (!longer) {
+      // в поле теперь короткий текст — возвращаем ему прежний режим переполнения
+      if (e) { try { self.add(overflowOff).writeS32(e.mode); } catch (err) { } forget(marqReg, key); }
+      return;
+    }
+    if (e) return;
+    const mode = self.add(overflowOff).readS32();
+    if (mode === 5) return;                      // поле и так постраничное — не трогаем
+    const h = weakRef(self);
+    if (!h) return;
+    self.add(overflowOff).writeS32(5);           // TextOverflowModes.Page
+    marqReg.set(key, { h, mode });
+    capReg(marqReg, MARQ_MAX);
+  }
+
+  // перерисовать отслеживаемые поля после переключения «русский ↔ оригинал»
+  let reapplyQueue = null;
+  function reapplyStep() {
+    if (!reapplyQueue) {
+      reapplyQueue = Array.from(origReg.keys());
+    }
+    let n = 0;
+    while (reapplyQueue.length && n < 48) {
+      const key = reapplyQueue.shift();
+      const e = origReg.get(key);
+      if (!e) continue;
+      const obj = target(e.h);
+      if (!obj) { forget(origReg, key); continue; }
+      // вложенный вызов set_text из хука не перехватывается — строку выбираем сами
+      const text = showOrig ? e.en : (translate(e.en) || e.en);
+      const p = il2str(text);
+      if (p.isNull()) continue;
+      try { setTextFn(obj, p, setTextMi); } catch (err) { forget(origReg, key); continue; }
+      if (!showOrig && CFG.fit && text.length > e.en.length) { try { fitText(obj); } catch (err) { } }
+      n++;
+    }
+    if (!reapplyQueue.length) reapplyQueue = null;
+  }
+
+  let lastFlip = 0;
+  function flipPages() {
+    for (const key of Array.from(marqReg.keys())) {
+      const e = marqReg.get(key);
+      const obj = target(e.h);
+      if (!obj) { forget(marqReg, key); continue; }
+      const info = obj.add(textInfoOff).readPointer();
+      if (info.isNull()) continue;
+      const pages = info.add(pageCountOff).readS32();
+      const cur = obj.add(pageOff).readS32();
+      let next = 1;
+      if (pages > 1 && pages < 50) next = cur >= pages ? 1 : cur + 1;
+      if (next !== cur) { try { setPageFn(obj, next, setPageMi); } catch (err) { forget(marqReg, key); } }
+    }
+  }
+
+  let nextTick = 0;
+  function tick() {
+    const now = Date.now();
+    if (now < nextTick) return;
+    nextTick = now + 250;
+    if (origDirty) { origDirty = false; reapplyQueue = null; reapplyStep(); }
+    else if (reapplyQueue) reapplyStep();
+    if (setPageFn && now - lastFlip >= 3000) { lastFlip = now; flipPages(); }
+  }
+
+  function staticCode(ns, cls, name) {
+    const k = findClass(ns, cls);
+    if (!k) return null;
+    const mi = A.method(k, Memory.allocUtf8String(name), 0);
+    if (mi.isNull()) return null;
+    const code = mi.readPointer();
+    return code.isNull() ? null : code;
+  }
+
+  function setupExtras() {
+    weakNew = Fopt('il2cpp_gchandle_new_weakref', 'uint32', ['pointer', 'int']);
+    weakGet = Fopt('il2cpp_gchandle_get_target', 'pointer', ['uint32']);
+    if (!weakNew || !weakGet) { say('доп. режимы: нет слабых ссылок il2cpp, выключаю'); CFG.marquee = CFG.original = false; return; }
+
+    const tickCode = staticCode('TMPro', 'TMP_UpdateManager', 'DoRebuilds')
+                  || staticCode('UnityEngine', 'Canvas', 'SendWillRenderCanvases');
+    if (!tickCode) { say('доп. режимы: не найден кадровый вызов, выключаю'); CFG.marquee = CFG.original = false; return; }
+    Interceptor.attach(tickCode, { onLeave() { try { tick(); } catch (e) { } } });
+
+    if (CFG.marquee) {
+      const fo = (k, n) => { const f = A.field(k, Memory.allocUtf8String(n)); return f.isNull() ? -1 : A.fieldOff(f); };
+      overflowOff = fo(textKlass, 'm_overflowMode');
+      pageOff = fo(textKlass, 'm_pageToDisplay');
+      textInfoOff = fo(textKlass, 'm_textInfo');
+      const infoK = findClass('TMPro', 'TMP_TextInfo');
+      pageCountOff = infoK ? fo(infoK, 'pageCount') : -1;
+      const mi = A.method(textKlass, Memory.allocUtf8String('set_pageToDisplay'), 1);
+      if (overflowOff > 0 && pageOff > 0 && textInfoOff > 0 && pageCountOff > 0 && !mi.isNull() && !mi.readPointer().isNull()) {
+        setPageFn = new NativeFunction(mi.readPointer(), 'void', ['pointer', 'int', 'pointer']);
+        setPageMi = mi;
+        say('листание длинного текста: вкл (раз в 3 с)');
+      } else {
+        CFG.marquee = false;
+        say('листание: нет нужных полей TMP, выключаю');
+      }
+    }
+
+    if (CFG.original) {
+      if (!setTextFn) { CFG.original = false; say('оригинал: нет set_text, выключаю'); }
+      else { startOrigPoll(); say('переключатель «оригинал»: вкл (плитка в шторке)'); }
+    }
+  }
+
+  /*
+   * Состояние переключателя узнаём у лаунчера: GET /orig на его локальном сервере, раз в 1.5 с.
+   * Лаунчер не отвечает трижды подряд (закрыт) — возвращаемся к русскому.
+   */
+  function startOrigPoll() {
+    let fails = 0, busy = false;
+    const req = 'GET /orig HTTP/1.0\r\nHost: 127.0.0.1:' + CFG.port + '\r\n\r\n';
+    const bytes = [];
+    for (let i = 0; i < req.length; i++) bytes.push(req.charCodeAt(i));
+    function apply(state) {
+      if (state !== showOrig) { showOrig = state; origDirty = true; }
+    }
+    async function once() {
+      const c = await Socket.connect({ family: 'ipv4', host: '127.0.0.1', port: CFG.port });
+      try {
+        await c.output.writeAll(bytes);
+        let txt = '';
+        for (;;) {
+          const buf = await c.input.read(256);
+          if (!buf || buf.byteLength === 0) break;
+          const u = new Uint8Array(buf);
+          for (let i = 0; i < u.length; i++) txt += String.fromCharCode(u[i]);
+          if (txt.length > 4096) break;
+        }
+        const body = txt.slice(txt.indexOf('\r\n\r\n') + 4).trim();
+        return body === '1';
+      } finally {
+        try { await c.close(); } catch (e) { }
+      }
+    }
+    setInterval(() => {
+      if (busy) return;
+      busy = true;
+      once().then((st) => { fails = 0; apply(st); })
+            .catch(() => { if (++fails >= 3) apply(false); })
+            .finally(() => { busy = false; });
+    }, 1500);
+  }
+
   /* --- хук сеттеров TMP_Text --- */
   const IL2CPP_TYPE_STRING = 0x0e;
   const installed = [];
   const hookedAddrs = new Set();
 
+  let setTextFn = null, setTextMi = null;
   function attachMethod(mi, label) {
     const code = mi.readPointer();
     if (code.isNull()) { say('метод без кода ' + label); return; }
+    if (label === 'set_text/1' && !setTextFn) {
+      try { setTextFn = new NativeFunction(code, 'void', ['pointer', 'pointer', 'pointer']); setTextMi = mi; } catch (e) { }
+    }
     const addrKey = code.toString();
     if (hookedAddrs.has(addrKey)) return;
     hookedAddrs.add(addrKey);
@@ -408,14 +643,17 @@ function start() {
           const self = args[0];
           const src = readStr(args[1], CFG.maxLen);
           if (src === null) return;
-          if (CFG.fontFix) { try { tryFixFont(self); } catch (e) { } }
           const ru = translate(src);
-          if (ru === null) return;
-          const fresh = A.strNew(Memory.allocUtf8String(ru));
+          const longer = ru !== null && ru.length > src.length;
+          if (CFG.original) { try { trackOrig(self, src, ru !== null); } catch (e) { } }
+          if (CFG.marquee) { try { trackMarquee(self, longer); } catch (e) { } }
+          if (ru === null || showOrig) return;
+          // шрифт важен только для кириллицы — проверяем лишь когда подставляем русский
+          if (CFG.fontFix) { try { tryFixFont(self); } catch (e) { } }
+          const fresh = il2str(ru);
           if (fresh.isNull()) return;
-          rootString(fresh);
           args[1] = fresh;
-          if (CFG.fit && ru.length > src.length) { try { fitText(self); } catch (e) { } }
+          if (CFG.fit && longer) { try { fitText(self); } catch (e) { } }
           if (CFG.verbose) say('"' + src.slice(0, 40) + '" -> "' + ru.slice(0, 40) + '"');
         } catch (e) {
           if (CFG.verbose) say('ошибка хука: ' + e.message);
@@ -457,6 +695,8 @@ function start() {
   hookText('set_text', 1);
   hookText('SetText', 1);
   hookText('SetText', 2);
+
+  if (CFG.marquee || CFG.original) setupExtras();
 
   say('ИТОГ: ' + (installed.length ? 'работают ' + installed.join(', ')
                                    : 'ни один хук не установлен') +

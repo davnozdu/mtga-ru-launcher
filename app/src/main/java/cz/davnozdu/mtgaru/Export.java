@@ -98,9 +98,12 @@ public class Export {
                                     + "where l.Loc is not null and l.Loc <> ''", null)) {
                         while (c.moveToNext()) out.put(c.getString(0), "name");
                     }
+                    // тексты: вариант Formatted=0, а если его нет — Formatted=1 (у ~47 тыс. текстов новых
+                    // карт есть только он; раньше их не видели вовсе, и карты оставались английскими)
                     try (Cursor t = db.rawQuery(
-                            "select Loc from Localizations_enUS where Formatted = 0 and Loc is not null and Loc <> ''", null)) {
-                        while (t.moveToNext()) out.put(t.getString(0), "text");
+                            "select LocId, Loc from Localizations_enUS l where Formatted in (0, 1) and Loc is not null and Loc <> '' "
+                                + "and (Formatted = 0 or not exists (select 1 from Localizations_enUS z where z.LocId = l.LocId and z.Formatted = 0))", null)) {
+                        while (t.moveToNext()) out.put(t.getString(1), "text");
                     }
                 }
             }
@@ -175,8 +178,10 @@ public class Export {
                         // в базе нет колонки — фильтровать нечего
                     }
                 }
+                // Formatted=0, а если его нет — Formatted=1 (см. выше)
                 try (Cursor t = db.rawQuery(
-                        "select LocId, Loc from Localizations_enUS where Formatted = 0 and Loc is not null and Loc <> ''", null)) {
+                        "select LocId, Loc from Localizations_enUS l where Formatted in (0, 1) and Loc is not null and Loc <> '' "
+                                + "and (Formatted = 0 or not exists (select 1 from Localizations_enUS z where z.LocId = l.LocId and z.Formatted = 0))", null)) {
                     while (t.moveToNext()) {
                         st.textTotal++;
                         if (flavorIds.contains(t.getInt(0))) continue;

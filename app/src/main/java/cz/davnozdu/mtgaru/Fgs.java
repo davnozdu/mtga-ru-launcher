@@ -43,7 +43,7 @@ public class Fgs extends Service {
     /** Гасим только если пользователь не смотрит на приложение и никакой работы нет. */
     public static void stopIfIdle(Context c) {
         RuServer s = server;
-        if (visible || (s != null && s.isBusy())) return;
+        if (visible || (s != null && s.isBusy()) || GameOpts.showOriginal(c)) return;
         try {
             c.stopService(new Intent(c, Fgs.class));
         } catch (Exception ignored) {
@@ -74,7 +74,9 @@ public class Fgs extends Service {
                         : PendingIntent.FLAG_UPDATE_CURRENT);
 
         b.setContentTitle("MTGA RU")
-                .setContentText("Перевод и интерфейс работают в фоне")
+                .setContentText(GameOpts.showOriginal(this)
+                        ? "В игре показан оригинал — плитка «MTGA: оригинал» вернёт русский"
+                        : "Перевод и интерфейс работают в фоне")
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setOngoing(true)
                 .setContentIntent(pi);
@@ -95,6 +97,8 @@ public class Fgs extends Service {
 
         // пока идёт работа — просим систему перезапустить нас, если процесс убьют
         if (s.isBusy()) return START_STICKY;
+        // пока в игре показан оригинал, агенту нужен живой сервер лаунчера
+        if (GameOpts.showOriginal(this)) return START_NOT_STICKY;
         // перезапуск после убийства, а продолжать нечего и экран закрыт — уходим
         if (!visible) stopSelf();
         return START_NOT_STICKY;

@@ -103,7 +103,7 @@ public class Cards {
                     }
                     if (entry.grpId == 0) {
                         try (Cursor t = db.rawQuery(
-                                "select 1 from Localizations_enUS where Formatted = 0 and Loc = ? limit 1",
+                                "select 1 from Localizations_enUS where Formatted in (0, 1) and Loc = ? limit 1",
                                 new String[]{en})) {
                             if (t.moveToNext()) entry.kind = "text";
                         }
