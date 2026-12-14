@@ -287,7 +287,7 @@ public class Translate {
             IOException last = null;
             for (int attempt = 0; attempt < 3 && answer == null && !cancel; attempt++) {
                 try {
-                    answer = llm.chat(llm.prompt(), user, 4096);
+                    answer = llm.chat(llm.prompt(), user, 8192);
                 } catch (IOException e) {
                     last = e;
                     String msg = String.valueOf(e.getMessage());
@@ -409,7 +409,7 @@ public class Translate {
         b.append("\n}");
         String answer;
         try {
-            answer = llm.chat(llm.prompt(), b.toString(), 3072);
+            answer = llm.chat(llm.prompt(), b.toString(), 6144);
         } catch (IOException e) {
             add("сокращение не удалось: " + e.getMessage());
             return;

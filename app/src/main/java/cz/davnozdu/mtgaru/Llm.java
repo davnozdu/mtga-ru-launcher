@@ -149,7 +149,12 @@ public class Llm {
             if (choices == null || choices.length() == 0) throw new IOException("пустой ответ");
             JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
             String content = msg == null ? "" : msg.optString("content", "");
-            if (content.isEmpty()) throw new IOException("пустой content");
+            if (content.isEmpty()) {
+                String r = msg == null ? "" : msg.optString("reasoning", "");
+                throw new IOException(r.isEmpty()
+                        ? "пустой ответ модели (увеличьте max_tokens)"
+                        : "модель израсходовала бюджет на reasoning и не ответила — увеличьте max_tokens");
+            }
             return content;
         } catch (org.json.JSONException e) {
             throw new IOException("не разобрал ответ: " + shortText(body));

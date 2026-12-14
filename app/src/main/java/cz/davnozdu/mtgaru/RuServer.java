@@ -268,7 +268,7 @@ public class RuServer {
                     @Override
                     public void run() {
                         try {
-                            String a = llm.chat("Отвечай одним словом.", "Скажи: работает", 32);
+                            String a = llm.chat("Отвечай одним словом.", "Скажи: работает", 512);
                             llmNotice = "связь есть, ответ: " + a.trim();
                         } catch (Exception e) {
                             llmNotice = "ошибка связи: " + e.getMessage();
