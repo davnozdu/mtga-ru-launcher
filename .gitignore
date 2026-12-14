@@ -1,0 +1,9 @@
+*.iml
+.gradle/
+local.properties
+.idea/
+build/
+captures/
+.externalNativeBuild
+.cxx
+app/src/main/jniLibs/arm64-v8a/libfridainject.so

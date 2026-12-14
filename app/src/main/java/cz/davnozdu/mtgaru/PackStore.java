@@ -1,0 +1,264 @@
+package cz.davnozdu.mtgaru;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+/**
+ * Паки переводов: приём файла (zip или txt), разбор строк "английский=русский",
+ * хранение в приватном каталоге приложения.
+ */
+public class PackStore {
+
+    private static final int MAX_PAIRS = 200000;
+
+    private final File root;
+    private final SharedPreferences prefs;
+
+    public static final class Info {
+        public String slug;
+        public String name;
+        public int pairs;
+        public long bytes;
+        public long time;
+
+        public long kbytes() {
+            return Math.max(1, bytes / 1024);
+        }
+    }
+
+    public PackStore(Context ctx) {
+        root = new File(ctx.getFilesDir(), "packs");
+        if (!root.exists()) root.mkdirs();
+        prefs = ctx.getSharedPreferences("launcher", Context.MODE_PRIVATE);
+    }
+
+    /* ------------------------------------------------------------------ запись */
+
+    public Info save(String filename, byte[] data) throws IOException {
+        String name = (filename == null || filename.length() == 0) ? "pack" : new File(filename).getName();
+
+        Map<String, String> pairs = new LinkedHashMap<>();
+        if (isZip(data)) {
+            readZip(data, pairs);
+        } else {
+            merge(pairs, parseText(new String(data, StandardCharsets.UTF_8)));
+        }
+        if (pairs.isEmpty()) throw new IOException("в файле не найдено ни одной пары «английский=русский»");
+
+        Info info = new Info();
+        info.slug = uniqueSlug(slugify(name));
+        info.name = name;
+        info.pairs = pairs.size();
+        info.time = System.currentTimeMillis();
+
+        File dir = new File(root, info.slug);
+        if (!dir.mkdirs()) throw new IOException("не удалось создать каталог пака");
+
+        JSONObject dict = new JSONObject();
+        for (Map.Entry<String, String> e : pairs.entrySet()) {
+            dict.put(e.getKey(), e.getValue());
+        }
+        byte[] json = dict.toString().getBytes(StandardCharsets.UTF_8);
+
+        write(new File(dir, "pack.json"), json);
+
+        info.bytes = json.length;
+        JSONObject meta = new JSONObject();
+        try {
+            meta.put("name", info.name);
+            meta.put("pairs", info.pairs);
+            meta.put("bytes", info.bytes);
+            meta.put("time", info.time);
+        } catch (Exception ignored) {
+        }
+        write(new File(dir, "meta.json"), meta.toString().getBytes(StandardCharsets.UTF_8));
+        return info;
+    }
+
+    public void setActive(String slug) {
+        if (slug == null) prefs.edit().remove("active").apply();
+        else prefs.edit().putString("active", slug).apply();
+    }
+
+    public String active() {
+        String slug = prefs.getString("active", null);
+        if (slug == null) return null;
+        return new File(root, slug).isDirectory() ? slug : null;
+    }
+
+    public void delete(String slug) {
+        if (slug == null) return;
+        File dir = new File(root, slug);
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (int i = 0; i < files.length; i++) files[i].delete();
+        }
+        dir.delete();
+        if (slug.equals(active())) setActive(null);
+    }
+
+    public List<Info> list() {
+        List<Info> out = new ArrayList<>();
+        File[] dirs = root.listFiles();
+        if (dirs == null) return out;
+        for (int i = 0; i < dirs.length; i++) {
+            if (!dirs[i].isDirectory()) continue;
+            Info info = readMeta(dirs[i]);
+            if (info != null) out.add(info);
+        }
+        // новые сверху
+        for (int i = 0; i < out.size(); i++) {
+            for (int j = i + 1; j < out.size(); j++) {
+                if (out.get(j).time > out.get(i).time) {
+                    Info t = out.get(i);
+                    out.set(i, out.get(j));
+                    out.set(j, t);
+                }
+            }
+        }
+        return out;
+    }
+
+    public Info info(String slug) {
+        if (slug == null) return null;
+        File dir = new File(root, slug);
+        return dir.isDirectory() ? readMeta(dir) : null;
+    }
+
+    public String activeJson() throws IOException {
+        String slug = active();
+        if (slug == null) throw new IOException("перевод не выбран");
+        File f = new File(new File(root, slug), "pack.json");
+        if (!f.exists()) throw new IOException("файл пака не найден");
+        FileInputStream in = new FileInputStream(f);
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+        in.close();
+        return new String(b.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    /* ------------------------------------------------------------------ разбор */
+
+    private static boolean isZip(byte[] d) {
+        return d.length > 4 && d[0] == 'P' && d[1] == 'K' && (d[2] == 3 || d[2] == 5);
+    }
+
+    private static void readZip(byte[] data, Map<String, String> pairs) throws IOException {
+        ZipInputStream zin = new ZipInputStream(new java.io.ByteArrayInputStream(data));
+        ZipEntry entry;
+        byte[] buf = new byte[65536];
+        while ((entry = zin.getNextEntry()) != null) {
+            if (entry.isDirectory()) continue;
+            String n = entry.getName().toLowerCase(Locale.US);
+            if (!n.endsWith(".txt")) continue;
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            int r;
+            while ((r = zin.read(buf)) > 0) b.write(buf, 0, r);
+            merge(pairs, parseText(new String(b.toByteArray(), StandardCharsets.UTF_8)));
+            zin.closeEntry();
+        }
+        zin.close();
+    }
+
+    private static Map<String, String> parseText(String text) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (text.length() > 0 && text.charAt(0) == '\uFEFF') text = text.substring(1);
+        String[] lines = text.split("\n");
+        for (int i = 0; i < lines.length && out.size() < MAX_PAIRS; i++) {
+            String line = lines[i];
+            if (line.endsWith("\r")) line = line.substring(0, line.length() - 1);
+            if (line.length() == 0) continue;
+            String t = line.trim();
+            if (t.startsWith("//") || t.startsWith("#")) continue;
+            int eq = line.indexOf('=');
+            if (eq <= 0) continue;
+            String k = line.substring(0, eq);
+            String v = line.substring(eq + 1);
+            if (k.length() == 0 || v.length() == 0) continue;
+            out.put(k, v);
+        }
+        return out;
+    }
+
+    private static void merge(Map<String, String> into, Map<String, String> from) {
+        for (Map.Entry<String, String> e : from.entrySet()) {
+            if (into.size() >= MAX_PAIRS) return;
+            into.put(e.getKey(), e.getValue()); // последний пак/файл побеждает
+        }
+    }
+
+    /* ------------------------------------------------------------------ служебное */
+
+    private Info readMeta(File dir) {
+        File f = new File(dir, "meta.json");
+        if (!f.exists()) return null;
+        try {
+            FileInputStream in = new FileInputStream(f);
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+            in.close();
+            JSONObject o = new JSONObject(new String(b.toByteArray(), StandardCharsets.UTF_8));
+            Info info = new Info();
+            info.slug = dir.getName();
+            info.name = o.optString("name", dir.getName());
+            info.pairs = o.optInt("pairs", 0);
+            info.bytes = o.optLong("bytes", 0);
+            info.time = o.optLong("time", dir.lastModified());
+            return info;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String uniqueSlug(String base) {
+        String slug = base;
+        int n = 2;
+        while (new File(root, slug).exists()) {
+            slug = base + "-" + n;
+            n++;
+            if (n > 999) break;
+        }
+        return slug;
+    }
+
+    private static String slugify(String name) {
+        String s = name.toLowerCase(Locale.US);
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < s.length() && b.length() < 40; i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
+            b.append(ok ? c : '-');
+        }
+        String out = b.toString();
+        while (out.startsWith("-")) out = out.substring(1);
+        while (out.endsWith("-")) out = out.substring(0, out.length() - 1);
+        return out.length() == 0 ? "pack" : out;
+    }
+
+    private static void write(File f, byte[] data) throws IOException {
+        FileOutputStream out = new FileOutputStream(f);
+        out.write(data);
+        out.flush();
+        out.close();
+    }
+}
