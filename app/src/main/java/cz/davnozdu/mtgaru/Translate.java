@@ -34,7 +34,7 @@ public class Translate {
 
     private static final int BATCH_SHORT = 20;   // ui: короткие строки
     private static final int BATCH_LONG = 12;    // текст правил: длинные строки
-    private static final int MAX_CHARS = 6000;   // предел полезной нагрузки одного запроса
+    private static final int MAX_CHARS = 3000;   // больше — модель думает слишком долго   // предел полезной нагрузки одного запроса
 
     private final Context ctx;
     private final Llm llm;
@@ -277,12 +277,18 @@ public class Translate {
                     state.skipped++;
                     continue;
                 }
+                if (en.length() > 1200) {          // гигантские тексты (юридические) в общий поток не берём
+                    state.skipped++;
+                    add(label + ": пропущена очень длинная строка (" + en.length() + " симв.)");
+                    continue;
+                }
                 batch.add(id);
                 chars += en.length() + 24;
             }
             if (batch.isEmpty()) continue;
 
             String user = userMessage(batch, missing);
+            add(label + ": отправляю " + batch.size() + " строк, " + user.length() + " симв.");
             String answer = null;
             IOException last = null;
             for (int attempt = 0; attempt < 3 && answer == null && !cancel; attempt++) {

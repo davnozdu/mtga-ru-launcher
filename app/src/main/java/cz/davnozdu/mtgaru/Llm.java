@@ -178,7 +178,7 @@ public class Llm {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setRequestMethod(method);
         c.setConnectTimeout(20000);
-        c.setReadTimeout(180000);
+        c.setReadTimeout(90000);   // 90 с на ответ — иначе поток висит минутами
         c.setRequestProperty("Authorization", "Bearer " + key());
         c.setRequestProperty("Accept", "application/json");
         c.setRequestProperty("User-Agent", "mtga-ru-launcher/1.0");
