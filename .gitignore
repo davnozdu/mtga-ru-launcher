@@ -11,3 +11,4 @@ tools/ru_exact.json
 tools/ru_norm.json
 tools/mtga_ru.built.js
 tools/stats.json
+dist/

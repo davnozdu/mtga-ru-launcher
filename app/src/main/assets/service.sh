@@ -1,0 +1,32 @@
+#!/system/bin/sh
+MODDIR=${0%/*}
+D=/data/adb/mtga-ru
+mkdir -p "$D"
+
+i=0
+while [ $i -lt 60 ]; do
+  [ "$(getprop sys.boot_completed)" = "1" ] && break
+  sleep 2
+  i=$((i+1))
+done
+
+if [ -f "$MODDIR/frida-inject" ]; then
+  cp -f "$MODDIR/frida-inject" "$D/frida-inject" && chmod 755 "$D/frida-inject"
+fi
+
+PKG=""
+i=0
+while [ $i -lt 30 ]; do
+  PKG=$(pm path cz.davnozdu.mtgaru 2>/dev/null | head -1 | sed 's/^package://')
+  [ -n "$PKG" ] && break
+  sleep 2
+  i=$((i+1))
+done
+
+if [ -n "$PKG" ]; then
+  LIB=$(dirname "$PKG")/lib/arm64/libfridainject.so
+  [ -f "$LIB" ] && cp -f "$LIB" "$D/frida-inject" && chmod 755 "$D/frida-inject"
+fi
+
+cp -f "$MODDIR/watch.sh" "$D/watch.sh" && chmod 755 "$D/watch.sh"
+setsid "$D/watch.sh" >/dev/null 2>&1 &

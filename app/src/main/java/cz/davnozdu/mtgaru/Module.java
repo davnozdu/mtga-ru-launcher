@@ -67,38 +67,11 @@ public class Module {
         try {
             put(zos, "module.prop", asset("module.prop"));
             put(zos, "watch.sh", asset("watch.sh"));
-            put(zos, "service.sh", service());
+            put(zos, "service.sh", asset("service.sh"));
         } finally {
             zos.close();
         }
         return out;
-    }
-
-    private String service() {
-        return "#!/system/bin/sh\n"
-                + "MODDIR=${0%/*}\n"
-                + "D=/data/adb/mtga-ru\n"
-                + "mkdir -p $D\n"
-                + "i=0\n"
-                + "while [ $i -lt 60 ]; do\n"
-                + "  [ \"$(getprop sys.boot_completed)\" = \"1\" ] && break\n"
-                + "  sleep 2\n"
-                + "  i=$((i+1))\n"
-                + "done\n"
-                + "PKG=\"\"\n"
-                + "i=0\n"
-                + "while [ $i -lt 30 ]; do\n"
-                + "  PKG=$(pm path cz.davnozdu.mtgaru 2>/dev/null | head -1 | sed 's/^package://')\n"
-                + "  [ -n \"$PKG\" ] && break\n"
-                + "  sleep 2\n"
-                + "  i=$((i+1))\n"
-                + "done\n"
-                + "if [ -n \"$PKG\" ]; then\n"
-                + "  LIB=$(dirname \"$PKG\")/lib/arm64/libfridainject.so\n"
-                + "  [ -f \"$LIB\" ] && cp -f \"$LIB\" $D/frida-inject && chmod 755 $D/frida-inject\n"
-                + "fi\n"
-                + "cp -f \"$MODDIR/watch.sh\" $D/watch.sh && chmod 755 $D/watch.sh\n"
-                + "setsid \"$D/watch.sh\" >/dev/null 2>&1 &\n";
     }
 
     /** Просит модуль скопировать базы игры (root нужен только модулю). */
