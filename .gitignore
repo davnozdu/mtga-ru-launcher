@@ -7,3 +7,7 @@ captures/
 .externalNativeBuild
 .cxx
 app/src/main/jniLibs/arm64-v8a/libfridainject.so
+tools/ru_exact.json
+tools/ru_norm.json
+tools/mtga_ru.built.js
+tools/stats.json
