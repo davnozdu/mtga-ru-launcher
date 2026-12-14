@@ -118,8 +118,9 @@ public class PackStore {
         if (!v.ok) return "не сохранено — " + v.reason;
 
         File dir = new File(root, slug);
-        org.json.JSONObject o = new org.json.JSONObject(activeJson());
+        org.json.JSONObject o;
         try {
+            o = new org.json.JSONObject(activeJson());
             o.put(en, ru.trim());
         } catch (org.json.JSONException e) {
             throw new IOException("не записалось: " + e.getMessage());
@@ -143,12 +144,12 @@ public class PackStore {
         String slug = active();
         if (slug == null) throw new IOException("перевод не выбран");
         File dir = new File(root, slug);
-        org.json.JSONObject o = new org.json.JSONObject(activeJson());
-        o.remove(en);
+        org.json.JSONObject o;
         try {
-            o.put("", "");
-            o.remove("");
-        } catch (org.json.JSONException ignored) {
+            o = new org.json.JSONObject(activeJson());
+            o.remove(en);
+        } catch (org.json.JSONException e) {
+            throw new IOException("не прочитался перевод: " + e.getMessage());
         }
         write(new File(dir, "pack.json"), o.toString().getBytes(StandardCharsets.UTF_8));
         Info info = readMeta(dir);
