@@ -42,10 +42,35 @@ public class Injector {
             File runJs = new File(module.ext(), "run.js");
             File tmpJs = new File(module.ext(), "run.js.tmp");
             File stampFile = new File(module.ext(), "run.js.stamp");
+            File bin = new File(module.ext(), "dict.bin");
+            File tmpBin = new File(module.ext(), "dict.bin.tmp");
             File dict = store.activeFile();
             if (dict == null) {
                 runJs.delete();
+                bin.delete();
                 stampFile.delete();
+                return null;
+            }
+
+            // dict.bin — для нативного агента (Zygisk): он отображает файл в память, ничего не разбирая
+            try {
+                File cardDb = new File(module.dbDir(), "Raw_CardDatabase.mtga");
+                DictBin.fromPack(dict, cardDb, tmpBin, GameOpts.flags(ctx), 8737);
+            } catch (IOException | RuntimeException e) {
+                tmpBin.delete();
+                return "Не удалось собрать dict.bin: " + e.getMessage();
+            }
+            if (!tmpBin.renameTo(bin)) {
+                bin.delete();
+                if (!tmpBin.renameTo(bin)) {
+                    tmpBin.delete();
+                    return "Не удалось записать dict.bin";
+                }
+            }
+            if (module.nativeAgent()) {
+                // при нативном агенте run.js (словарь для Frida) не нужен — не держим лишние 19 МБ
+                runJs.delete();
+                writeText(stampFile, stamp(dict));
                 return null;
             }
 
@@ -86,16 +111,17 @@ public class Injector {
     public String rebuildIfStale(PackStore store) {
         File dict = store.activeFile();
         File runJs = new File(module.ext(), "run.js");
-        if (dict == null) return runJs.exists() ? rebuild(store) : null;
+        File bin = new File(module.ext(), "dict.bin");
+        if (dict == null) return runJs.exists() || bin.exists() ? rebuild(store) : null;
         String want = stamp(dict);
         String have = readText(new File(module.ext(), "run.js.stamp"));
-        if (runJs.exists() && want.equals(have)) return null;
+        if (bin.exists() && (module.nativeAgent() || runJs.exists()) && want.equals(have)) return null;
         return rebuild(store);
     }
 
     private String stamp(File dict) {
         return Updater.currentCode(ctx) + ":" + dict.getAbsolutePath() + ":" + dict.length() + ":" + dict.lastModified()
-                + ":" + GameOpts.js(ctx);
+                + ":" + GameOpts.js(ctx) + ":" + (module.nativeAgent() ? "native" : "frida");
     }
 
     private static void copy(InputStream in, OutputStream out) throws IOException {

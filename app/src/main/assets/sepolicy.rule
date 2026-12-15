@@ -1,0 +1,5 @@
+# Нативный агент (Zygisk): зигота отображает словарь /data/adb/mtga-ru/dict.bin, который ей
+# передаёт компаньон модуля (root), а игра пишет строки лога в сокет, открытый ещё зиготой.
+allow zygote adb_data_file file { open read getattr map }
+allow zygote ksu fd use
+allow untrusted_app_all zygote unix_stream_socket { read write getattr }

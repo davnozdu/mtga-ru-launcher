@@ -3,7 +3,8 @@
 #
 # Работает как KernelSU-модуль. Приложению root не нужен вообще: общение идёт
 # только через его внешний каталог /sdcard/Android/data/cz.davnozdu.mtgaru/files/
-#   run.js          словарь+агент (пишет приложение)
+#   dict.bin        словарь для нативного агента (Zygisk; пишет приложение, читает компаньон)
+#   run.js          словарь+агент для Frida (пишет приложение, если Zygisk нет)
 #   db-request      запрос на копирование баз игры
 #   db/             сюда копируются базы
 #   update-request  запрос на установку update.apk (обновление лаунчера)
@@ -113,9 +114,22 @@ while [ ! -d /sdcard/Android/data ]; do
 done
 mkdir -p "$APPDIR"
 
+# Нативный агент (Zygisk-библиотека модуля) работает, если модуль включён и Zygisk запущен
+# (NeoZygisk / Zygisk Next: демон zygiskd). Тогда Frida не нужна.
+MODDIR=/data/adb/modules/mtga_ru
+native_on() {
+  [ -f "$MODDIR/zygisk/arm64-v8a.so" ] && [ ! -f "$MODDIR/disable" ] || return 1
+  ps -A -o NAME 2>/dev/null | grep -q '^zygiskd'
+}
+
 log "watcher start (pid $$)"
 echo "watching $$" > "$STATUS"
-echo "update" > "$APPDIR/module-caps"
+if native_on; then
+  echo "update native" > "$APPDIR/module-caps"
+  log "нативный агент (Zygisk) доступен — перевод подключается при старте игры без Frida"
+else
+  echo "update" > "$APPDIR/module-caps"
+fi
 
 collect() {
   [ -f "$APPDIR/db-request" ] || return 0
@@ -203,7 +217,6 @@ inject_pid() {
   kill -0 "$pid" 2>/dev/null || return 0
   pidof "$GAME" 2>/dev/null | grep -qw "$pid" || return 0
   injected "$pid" && return 0
-  [ -f "$JS" ] || { log "нет run.js — перевод не подключён (выберите перевод в лаунчере)"; return 0; }
 
   # метки умерших процессов убираем, свою ставим атомарно; в метке — время старта
   # процесса, чтобы pid, доставшийся новой игре после перезагрузки, не считался занятым
@@ -227,7 +240,14 @@ inject_pid() {
   done
   kill -0 "$pid" 2>/dev/null || return 0
 
-  log "игра стартовала: pid=$pid, подключаю перевод"
+  # метку ставит компаньон нативного агента, когда отдал игре словарь
+  if [ -e "$DIR/native-$pid" ]; then
+    echo "$pid" > "$DIR/inj-$pid/native"
+    return 0
+  fi
+  [ -f "$JS" ] || { log "нет run.js — перевод не подключён (выберите перевод в лаунчере)"; rm -rf "$DIR/inj-$pid"; return 0; }
+
+  log "игра стартовала: pid=$pid, подключаю перевод (Frida)"
   "$INJ" -p "$pid" -s "$JS" -e >> "$LOG" 2>&1
   code=$?
   log "инжектор pid=$pid, код $code"

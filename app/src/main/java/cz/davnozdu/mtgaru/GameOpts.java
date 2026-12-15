@@ -42,6 +42,12 @@ public final class GameOpts {
         p(c).edit().putBoolean("show_original", on).commit();
     }
 
+    /** Флаги для dict.bin (нативный агент): умещение и шрифт-фикс включены всегда, как в агенте на JS. */
+    public static int flags(Context c) {
+        return DictBin.FLAG_FIT | DictBin.FLAG_FONT_FIX
+                | (marquee(c) ? DictBin.FLAG_MARQUEE : 0) | (original(c) ? DictBin.FLAG_ORIGINAL : 0);
+    }
+
     /** Строка для run.js: агент читает её как объект __RU_OPTS__. */
     public static String js(Context c) {
         return "{\"marquee\":" + marquee(c) + ",\"original\":" + original(c) + ",\"port\":8737}";

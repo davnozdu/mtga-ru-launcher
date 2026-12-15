@@ -43,6 +43,8 @@ public class RuServer {
 
     private String cachedStatus = null;
     private volatile String exportNotice = null;
+    /** Итог скачивания перевода по ссылке. */
+    private volatile String syncNotice = null;
     private long cachedStatusAt = 0;
 
     private volatile String llmNotice = null;
@@ -307,6 +309,36 @@ public class RuServer {
                 send(s, 200, "text/plain; charset=utf-8", injector.readLog().getBytes(StandardCharsets.UTF_8));
             } else if ("POST".equals(method) && "/upload".equals(route)) {
                 upload(s, headers, body);
+            } else if ("POST".equals(method) && "/pull".equals(route)) {
+                Map<String, String> f = form(body);
+                final String url = f.get("url");
+                final boolean merge = f.containsKey("merge") && store.active() != null;
+                runJob("скачивание перевода", new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            syncNotice = "скачиваю: " + (url == null || url.trim().isEmpty() ? PackStore.DEFAULT_SYNC_URL : url.trim());
+                            PackStore.Info info = store.download(url, merge);
+                            store.setActive(info.slug);
+                            cachedStatus = null;
+                            String err = injector.rebuildIfStale(store);
+                            syncNotice = (merge ? "дополнено: " : "загружено: ") + info.name + " — всего " + info.pairs + " пар"
+                                    + (info.rejected > 0 ? ", отклонено валидатором " + info.rejected + "\n" + info.report : "")
+                                    + (err != null ? "\nсловарь для игры: " + err : "");
+                        } catch (Throwable e) {
+                            syncNotice = "не удалось скачать перевод: " + e.getMessage();
+                        }
+                    }
+                });
+                redirectTo(s, "/?job=1");
+            } else if ("GET".equals(method) && "/pack.zip".equals(route)) {
+                if (store.active() == null) {
+                    send(s, 404, "text/plain; charset=utf-8", "перевод не выбран".getBytes(StandardCharsets.UTF_8));
+                } else {
+                    java.io.ByteArrayOutputStream zb = new java.io.ByteArrayOutputStream(1 << 20);
+                    store.exportActive(zb);
+                    sendAttachment(s, "mtga-ru-pack.zip", "application/zip", zb.toByteArray());
+                }
             } else if ("POST".equals(method) && "/select".equals(route)) {
                 store.setActive(form(body).get("name"));
                 redirect(s);
@@ -753,6 +785,24 @@ public class RuServer {
             b.append("<label style='margin:6px 0 10px'><input type=checkbox name=merge value=1 checked> Дополнить текущий перевод (сохранить старые пары и добавить новые поверх)</label>");
         }
         b.append("<button>Загрузить</button></div></form>");
+
+        /* --- перевод по ссылке и выгрузка --- */
+        b.append("<h2>Перевод по ссылке</h2><form method=post action=/pull><div class=card>");
+        b.append("<div class=muted style='margin-bottom:6px'>По умолчанию — мастер-словарь проекта из GitHub Releases. ")
+                .append("Подойдёт и своя ссылка на zip / txt / json (свой сервер, ПК в локальной сети).</div>");
+        b.append("<input type=text name=url value=\"").append(esc(store.syncUrl())).append("\">");
+        if (act != null) {
+            b.append("<label style='margin:6px 0 10px'><input type=checkbox name=merge value=1> Дополнить текущий перевод (без галочки — заменить)</label>");
+        }
+        b.append("<div class=row style='margin-top:8px'><button>Скачать и применить</button></div>");
+        if (syncNotice != null) b.append("<div class=ok style='margin-top:8px;white-space:pre-wrap'>").append(esc(syncNotice)).append("</div>");
+        b.append("</div></form>");
+        if (act != null) {
+            b.append("<div class=card><div class=muted>Активный перевод одним архивом: <code>pack.json</code> (SteamOS / macOS / Windows) ")
+                    .append("и <code>Text/mtga-ru-full.txt</code> (Android, BepInEx).</div>")
+                    .append("<div class=row style='margin-top:8px'><a href='/pack.zip?t=").append(token)
+                    .append("'><button type=button>Выгрузить активный перевод</button></a></div></div>");
+        }
 
         b.append("<h2>Правка карт</h2><div class=card><div class=muted>Поиск по английскому или русскому названию, ")
                 .append("правка названия и текста правил вручную.</div>")

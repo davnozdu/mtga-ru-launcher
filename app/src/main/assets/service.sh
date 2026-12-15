@@ -26,11 +26,17 @@ done
 if [ -n "$PKG" ]; then
   LIB=$(dirname "$PKG")/lib/arm64/libfridainject.so
   [ -f "$LIB" ] && cp -f "$LIB" "$D/frida-inject" && chmod 755 "$D/frida-inject"
+  # нативный агент обновляется вместе с лаунчером (Zygisk подхватит его со следующей загрузки)
+  NAT=$(dirname "$PKG")/lib/arm64/libmtgaru_native.so
+  if [ -f "$NAT" ] && ! cmp -s "$NAT" "$MODDIR/zygisk/arm64-v8a.so"; then
+    mkdir -p "$MODDIR/zygisk" && cp -f "$NAT" "$MODDIR/zygisk/arm64-v8a.so.tmp" \
+      && chmod 644 "$MODDIR/zygisk/arm64-v8a.so.tmp" && mv -f "$MODDIR/zygisk/arm64-v8a.so.tmp" "$MODDIR/zygisk/arm64-v8a.so"
+  fi
 fi
 
 cp -f "$MODDIR/watch.sh" "$D/watch.sh" && chmod 755 "$D/watch.sh"
 rm -f "$D/run.js"          # старое место словаря: теперь run.js лежит в каталоге лаунчера
-rm -rf "$D/watch.lock" "$D"/inj-*   # после перезагрузки старые блокировки недействительны
+rm -rf "$D/watch.lock" "$D"/inj-* "$D"/native-*   # после перезагрузки старые блокировки недействительны
 
 # Надзиратель: если watcher упадёт или его убьют, через 10 с он поднимется снова.
 # Второй экземпляр watch.sh сразу выходит (блокировка), так что цикл ничего не дублирует.

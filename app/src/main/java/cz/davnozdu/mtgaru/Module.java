@@ -40,12 +40,26 @@ public class Module {
         if (!f.exists()) return "не установлен";
         try {
             String s = read(f).trim();
-            if (s.startsWith("watching")) return "работает (ожидает игру)";
+            if (s.startsWith("watching")) return nativeAgent() ? "работает (нативный агент Zygisk, ожидает игру)" : "работает (ожидает игру)";
+            if (s.startsWith("ready") && s.endsWith("native")) return "работает (нативный агент Zygisk, перевод подключён)";
             if (s.startsWith("ready")) return "работает (" + s + ")";
             if (s.startsWith("dbs")) return "базы собраны";
             return s.isEmpty() ? "не установлен" : s;
         } catch (IOException e) {
             return "не установлен";
+        }
+    }
+
+    /**
+     * Модуль сообщает в module-caps слово native, если в игру перевод подключает нативный агент
+     * (Zygisk): тогда нужен только dict.bin, а run.js и Frida — нет.
+     */
+    public boolean nativeAgent() {
+        try {
+            File f = new File(ext(), "module-caps");
+            return f.exists() && read(f).contains("native");
+        } catch (IOException e) {
+            return false;
         }
     }
 
@@ -78,6 +92,18 @@ public class Module {
             put(zos, "module.prop", asset("module.prop"));
             put(zos, "watch.sh", asset("watch.sh"));
             put(zos, "service.sh", asset("service.sh"));
+            put(zos, "sepolicy.rule", asset("sepolicy.rule"));
+            // нативный агент (Zygisk) — из библиотек самого APK
+            File so = new File(ctx.getApplicationInfo().nativeLibraryDir, "libmtgaru_native.so");
+            if (so.exists()) {
+                zos.putNextEntry(new ZipEntry("zygisk/arm64-v8a.so"));
+                try (InputStream in = new FileInputStream(so)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) zos.write(buf, 0, n);
+                }
+                zos.closeEntry();
+            }
         } finally {
             zos.close();
         }

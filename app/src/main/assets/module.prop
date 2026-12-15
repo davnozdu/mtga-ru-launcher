@@ -1,6 +1,6 @@
 id=mtga_ru
 name=MTGA RU autopatch
-version=1.1
-versionCode=11
+version=2.0
+versionCode=20
 author=davnozdu
-description=Автоподхват запуска MTG Arena: русский перевод накладывается в памяти при старте игры. Файлы игры не изменяются. Также ставит обновления лаунчера.
+description=Перевод MTG Arena на русский: нативный агент (Zygisk) подключает словарь в память игры при её старте, без Frida; без Zygisk — через Frida. Файлы игры не изменяются. Также ставит обновления лаунчера.

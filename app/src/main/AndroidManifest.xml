@@ -18,6 +18,7 @@
 
     <application
         android:allowBackup="false"
+        android:largeHeap="true"
         android:label="MTGA RU"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
