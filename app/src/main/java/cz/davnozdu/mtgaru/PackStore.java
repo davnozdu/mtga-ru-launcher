@@ -449,6 +449,11 @@ public class PackStore {
         if (u.isEmpty()) u = DEFAULT_SYNC_URL;
         if (!u.startsWith("https://") && !u.startsWith("http://")) throw new IOException("ссылка должна начинаться с https://");
         prefs.edit().putString("sync_url", u).apply();
+        // имя пака — из исходной ссылки, а не из адреса CDN после перенаправления
+        String path = u;
+        int q = path.indexOf('?');
+        if (q >= 0) path = path.substring(0, q);
+        String name = path.substring(path.lastIndexOf('/') + 1);
 
         java.net.HttpURLConnection c = null;
         byte[] data;
@@ -488,10 +493,6 @@ public class PackStore {
         }
         if (data.length == 0) throw new IOException("сервер вернул пустой файл");
 
-        String path = u;
-        int q = path.indexOf('?');
-        if (q >= 0) path = path.substring(0, q);
-        String name = path.substring(path.lastIndexOf('/') + 1);
         if (name.indexOf('.') < 0) name = isZip(data) ? "dict-sync.zip" : "dict-sync.txt";
         return save(name, data, mergeWithActive);
     }

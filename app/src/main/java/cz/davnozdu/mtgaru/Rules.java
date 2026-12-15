@@ -106,6 +106,8 @@ public final class Rules {
     /** Допустимо: влезет в рамку с уменьшенным шрифтом. Длиннее — отклоняем. */
     public static boolean fitsFrame(String id, String en, String ru) {
         if (!id.startsWith("text:")) return true;
+        // в рамку 3×38 при обычном шрифте помещается — длина относительно оригинала уже не важна
+        if (lines(ru, CARD_WIDTH) <= CARD_LINES) return true;
         int ruVisLen = visible(ru).length();
         if (ruVisLen > Math.round(budget(id, en) * FIT_SLACK) + 2) return false;
         int allowed = Math.max(CARD_LINES, lines(en, CARD_WIDTH));
@@ -215,7 +217,9 @@ public final class Rules {
             v.reason = "потерян плейсхолдер CARDNAME (имя карты)";
             return v;
         }
-        if (count(en, '<') != count(ru, '<') || count(en, '>') != count(ru, '>')) {
+        // <nobr> в оригинале только не даёт разорвать дефисное слово; в русском его может не быть
+        String enT = noNobr(en), ruT = noNobr(ru);
+        if (count(enT, '<') != count(ruT, '<') || count(enT, '>') != count(ruT, '>')) {
             v.reason = "не совпало число rich-text тегов";
             return v;
         }
@@ -352,6 +356,10 @@ public final class Rules {
             if (c == 'Ё' || c == 'ё') return true;
         }
         return false;
+    }
+
+    private static String noNobr(String s) {
+        return s.indexOf("nobr>") < 0 ? s : s.replace("<nobr>", "").replace("</nobr>", "");
     }
 
     private static int countWord(String s, String word) {
