@@ -303,6 +303,11 @@ public class RuServer {
             byte[] body = readBody(in, (int) Math.max(0, len));
 
             if ("GET".equals(method) && "/".equals(route)) {
+                // первый запуск: переводов нет — сами скачиваем мастер-словарь и включаем его
+                if (!autoMasterTried && store.list().isEmpty()) {
+                    autoMasterTried = true;
+                    startPull(null, false);
+                }
                 send(s, 200, "text/html; charset=utf-8",
                         page(null, query.contains("launched=1"), intOr(q.get("upd"), 0)).getBytes(StandardCharsets.UTF_8));
             } else if ("GET".equals(method) && "/log".equals(route)) {
@@ -311,25 +316,7 @@ public class RuServer {
                 upload(s, headers, body);
             } else if ("POST".equals(method) && "/pull".equals(route)) {
                 Map<String, String> f = form(body);
-                final String url = f.get("url");
-                final boolean merge = f.containsKey("merge") && store.active() != null;
-                runJob("скачивание перевода", new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            syncNotice = "скачиваю: " + (url == null || url.trim().isEmpty() ? PackStore.DEFAULT_SYNC_URL : url.trim());
-                            PackStore.Info info = store.download(url, merge);
-                            store.setActive(info.slug);
-                            cachedStatus = null;
-                            String err = injector.rebuildIfStale(store);
-                            syncNotice = (merge ? "дополнено: " : "загружено: ") + info.name + " — всего " + info.pairs + " пар"
-                                    + (info.rejected > 0 ? ", отклонено валидатором " + info.rejected + "\n" + info.report : "")
-                                    + (err != null ? "\nсловарь для игры: " + err : "");
-                        } catch (Throwable e) {
-                            syncNotice = "не удалось скачать перевод: " + e.getMessage();
-                        }
-                    }
-                });
+                startPull(f.get("url"), f.containsKey("merge") && store.active() != null);
                 redirectTo(s, "/?job=1");
             } else if ("GET".equals(method) && "/pack.zip".equals(route)) {
                 if (store.active() == null) {
@@ -1256,4 +1243,27 @@ public class RuServer {
         }
         return -1;
     }
+    private volatile boolean autoMasterTried;
+
+    /** Скачивание перевода по ссылке (пусто — мастер-словарь) в фоне, с итогом в syncNotice. */
+    private void startPull(final String url, final boolean merge) {
+        runJob("скачивание перевода", new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    syncNotice = "скачиваю: " + (url == null || url.trim().isEmpty() ? PackStore.DEFAULT_SYNC_URL : url.trim());
+                    PackStore.Info info = store.download(url, merge);
+                    store.setActive(info.slug);
+                    cachedStatus = null;
+                    String err = injector.rebuildIfStale(store);
+                    syncNotice = (merge ? "дополнено: " : "загружено: ") + info.name + " — всего " + info.pairs + " пар"
+                            + (info.rejected > 0 ? ", отклонено валидатором " + info.rejected + "\n" + info.report : "")
+                            + (err != null ? "\nсловарь для игры: " + err : "");
+                } catch (Throwable e) {
+                    syncNotice = "не удалось скачать перевод: " + e.getMessage();
+                }
+            }
+        });
+    }
+
 }
