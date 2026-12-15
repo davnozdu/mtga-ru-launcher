@@ -478,41 +478,43 @@ static void __fix_instructions(uint32_t *__restrict inp, int32_t count, uint32_t
 //-------------------------------------------------------------------------
 
 extern "C" {
-    static __attribute__((__aligned__(__page_size))) uint32_t __insns_pool[A64_MAX_BACKUPS][A64_MAX_INSTRUCTIONS * 10];
-
-    //-------------------------------------------------------------------------
-
-    class A64HookInit
+    // mtga-ru: W^X. The old static RWX pool in .bss breaks under Zygisk (the loader re-maps the
+    // library and the pool ends up r-x -> SIGSEGV on the first trampoline write) and where execmem
+    // is denied. Each trampoline gets its own anonymous page: written while RW, sealed to R-X,
+    // and published to the caller BEFORE the original function is patched.
+    static uint32_t *AllocateTrampolinePage()
     {
-    public:
-        A64HookInit()
-        {
-            __make_rwx(__insns_pool, sizeof(__insns_pool));
-            A64_LOGI("insns pool initialized.");
+        void *p = ::mmap(NULL, __page_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) {
+            A64_LOGE("trampoline mmap failed, errno = %d", errno);
+            return NULL;
         }
-    };
-    static A64HookInit __init;
+        return static_cast<uint32_t *>(p);
+    }
 
-    //-------------------------------------------------------------------------
-
-    static uint32_t *FastAllocateTrampoline()
+    static bool SealTrampoline(uint32_t *t)
     {
-        static_assert((A64_MAX_INSTRUCTIONS * 10 * sizeof(uint32_t)) % 8 == 0, "8-byte align");
-        static volatile int32_t __index = -1;
-
-        int32_t i = __atomic_increase(&__index);
-        if (__predict_true(i >= 0 && i < __countof(__insns_pool))) {
-            return __insns_pool[i];
-        } //if
-
-        A64_LOGE("failed to allocate trampoline!");
-        return NULL;
+        __flush_cache(t, A64_MAX_INSTRUCTIONS * 10u * sizeof(uint32_t));
+        if (::mprotect(__ptr_align(t), __page_size, PROT_READ | PROT_EXEC) != 0) {
+            A64_LOGE("trampoline mprotect(R-X) failed, errno = %d", errno);
+            return false;
+        }
+        return true;
     }
 
     //-------------------------------------------------------------------------
 
+    static void *HookImpl(void *const symbol, void *const replace,
+                          void *const rwx, const uintptr_t rwx_size, void **publish);
+
     A64_JNIEXPORT void *A64HookFunctionV(void *const symbol, void *const replace,
                                          void *const rwx, const uintptr_t rwx_size)
+    {
+        return HookImpl(symbol, replace, rwx, rwx_size, NULL);
+    }
+
+    static void *HookImpl(void *const symbol, void *const replace,
+                          void *const rwx, const uintptr_t rwx_size, void **publish)
     {
         static constexpr uint_fast64_t mask = 0x03ffffffu; // 0b00000011111111111111111111111111
 
@@ -528,6 +530,10 @@ extern "C" {
                     return NULL;
                 } //if
                 __fix_instructions(original, count, trampoline);
+                if (publish != NULL) {
+                    if (!SealTrampoline(trampoline)) return NULL;
+                    *publish = trampoline;
+                } //if
             } //if
 
             if (__make_rwx(original, 5 * sizeof(uint32_t)) == 0) {
@@ -554,6 +560,10 @@ extern "C" {
                     return NULL;
                 } //if
                 __fix_instructions(original, 1, trampoline);
+                if (publish != NULL) {
+                    if (!SealTrampoline(trampoline)) return NULL;
+                    *publish = trampoline;
+                } //if
             } //if
 
             if (__make_rwx(original, 1 * sizeof(uint32_t)) == 0) {
@@ -576,19 +586,18 @@ extern "C" {
 
     A64_JNIEXPORT void A64HookFunction(void *const symbol, void *const replace, void **result)
     {
-        void *trampoline = NULL;
-        if (result != NULL) {
-            trampoline = FastAllocateTrampoline();
-            *result = trampoline;
-            if (trampoline == NULL) return;
+        if (result == NULL) {
+            HookImpl(symbol, replace, NULL, 0, NULL);
+            return;
         } //if
-
-        // fix Android 10 .text segment is read-only by default
-        __make_rwx(symbol, 5 * sizeof(size_t));
-
-        trampoline = A64HookFunctionV(symbol, replace, trampoline, A64_MAX_INSTRUCTIONS * 10u);
-        if (trampoline == NULL && result != NULL) {
+        *result = NULL;
+        uint32_t *trampoline = AllocateTrampolinePage();
+        if (trampoline == NULL) return;
+        // *result receives the sealed trampoline before the original is patched, so a concurrent
+        // call that already lands in `replace` always finds a valid original
+        if (HookImpl(symbol, replace, trampoline, A64_MAX_INSTRUCTIONS * 10u, result) == NULL) {
             *result = NULL;
+            ::munmap(trampoline, __page_size);
         } //if
     }
 }

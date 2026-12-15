@@ -651,13 +651,12 @@ void attach(void* mi, const char* label) {
         if (h == c) return;                       // общий код у разных методов
     if (g_hookCount >= kMaxHooks) return;
     int i = g_hookCount;
-    void* orig = nullptr;
-    A64HookFunction(c, reinterpret_cast<void*>(kHooks[i]), &orig);
-    if (!orig) {
-        say("хук не установлен: %s", label);
+    // трамплин записывается прямо в g_orig[i] до того, как код метода перехвачен
+    A64HookFunction(c, reinterpret_cast<void*>(kHooks[i]), reinterpret_cast<void**>(&g_orig[i]));
+    if (!g_orig[i]) {
+        say("хук не установлен: %s (нет прав на исполняемую память — проверьте модуль)", label);
         return;
     }
-    g_orig[i] = reinterpret_cast<SetTextFn>(orig);
     g_hookCount++;
     g_hooked.push_back(c);
     if (!strcmp(label, "set_text/1")) {
@@ -733,14 +732,12 @@ void setupExtras() {
         }
     }
     if (!g_marquee && !g_original) return;
-    void* orig = nullptr;
-    A64HookFunction(tickCode, reinterpret_cast<void*>(tickHook), &orig);
-    if (!orig) {
+    A64HookFunction(tickCode, reinterpret_cast<void*>(tickHook), reinterpret_cast<void**>(&g_tickOrig));
+    if (!g_tickOrig) {
         say("доп. режимы: кадровый хук не установлен");
         g_marquee = g_original = false;
         return;
     }
-    g_tickOrig = reinterpret_cast<TickFn>(orig);
 }
 
 void* worker(void*) {

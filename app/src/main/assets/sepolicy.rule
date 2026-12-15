@@ -3,3 +3,8 @@
 allow zygote adb_data_file file { open read getattr map }
 allow zygote ksu fd use
 allow untrusted_app_all zygote unix_stream_socket { read write getattr }
+# Перехват методов в игре (inline-хук): трамплин — анонимная страница R-X (execmem), патч кода
+# libil2cpp.so — RWX частного отображения файла (execmem), повторно — уже изменённой страницы
+# (execmod). Раньше эти права на время сеанса выдавал frida-inject; после перезагрузки их нет.
+allow untrusted_app_all untrusted_app_all process { execmem }
+allow untrusted_app_all { apk_data_file app_data_file } file { execmod }
