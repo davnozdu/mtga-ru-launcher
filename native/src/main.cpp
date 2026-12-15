@@ -1,4 +1,7 @@
-// mtga_ru — нативный агент перевода MTG Arena (Zygisk-модуль).
+// mtga_ru — нативный агент перевода MTG Arena: Zygisk-модуль (Android) и dylib (macOS, Apple Silicon).
+//
+// macOS: десктопное приложение MTGA RU запускает игру с DYLD_INSERT_LIBRARIES=libmtga_ru.dylib и
+// MTGA_RU_DIR=<папка со словарём>; лог — <MTGA_RU_DIR>/mtga_ru.log. Дальше всё как на Android.
 //
 // Что делает: при запуске процесса com.wizards.mtga получает от компаньона (root) словарь
 // dict.bin, отображает его в память (mmap — страницы читаются с диска по мере надобности и
@@ -8,12 +11,9 @@
 // Поведение повторяет прежний агент на JavaScript (assets/agent.js): ядро перевода
 // проверено на тех же строках (native/test). Любая ошибка — fail-open: строка остаётся английской.
 
-#include <android/log.h>
 #include <arpa/inet.h>
 #include <dlfcn.h>
-#include <elf.h>
 #include <fcntl.h>
-#include <link.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -33,21 +33,53 @@
 #include <unordered_set>
 #include <vector>
 
-#include "../third_party/and64inlinehook/And64InlineHook.hpp"
+#if defined(__ANDROID__)
+#include <android/log.h>
+#include <elf.h>
+#include <link.h>
 #include "../third_party/zygisk/zygisk.hpp"
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <sys/time.h>
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0        // старые SDK: вместо флага — SO_NOSIGPIPE на сокете
+#endif
+#ifndef SOCK_CLOEXEC
+#define SOCK_CLOEXEC 0
+#endif
+#endif
+
+#include "../third_party/and64inlinehook/And64InlineHook.hpp"
 #include "core.h"
 
 using namespace mtgaru;
 
 namespace {
 
+#if defined(__ANDROID__)
 constexpr const char* kGame = "com.wizards.mtga";
 constexpr const char* kTag = "mtga-ru";
+#endif
 constexpr float kFitMinScale = 0.7f;
 
 /* ------------------------------------------------------------------ лог */
 
+int64_t nowMs() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return int64_t(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+}
+
+#if defined(__ANDROID__)
 int g_logFd = -1;   // сокет к компаньону: строки уходят в module.log лаунчера
+constexpr const char* kIl2cppLib = "libil2cpp.so";
+constexpr const char* kOrigWhere = "плитка в шторке";
+#else
+int g_logFd = -1;   // файл <MTGA_RU_DIR>/mtga_ru.log
+int64_t g_t0 = 0;
+constexpr const char* kIl2cppLib = "GameAssembly.dylib";
+constexpr const char* kOrigWhere = "кнопка в окне MTGA RU";
+#endif
 
 void say(const char* fmt, ...) {
     char buf[600];
@@ -57,6 +89,7 @@ void say(const char* fmt, ...) {
     va_end(ap);
     if (n < 0) return;
     if (n > static_cast<int>(sizeof(buf)) - 2) n = sizeof(buf) - 2;
+#if defined(__ANDROID__)
     __android_log_write(ANDROID_LOG_INFO, kTag, buf);
     if (g_logFd >= 0) {
         buf[n] = '\n';
@@ -65,12 +98,12 @@ void say(const char* fmt, ...) {
             g_logFd = -1;
         }
     }
-}
-
-int64_t nowMs() {
-    timespec ts{};
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return int64_t(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+#else
+    if (g_logFd < 0) return;
+    char line[700];
+    int m = snprintf(line, sizeof(line), "[+%6lldms] %.*s\n", static_cast<long long>(nowMs() - g_t0), n, buf);
+    if (m > 0) (void)!write(g_logFd, line, m < static_cast<int>(sizeof(line)) ? m : sizeof(line) - 1);
+#endif
 }
 
 void sleepMs(int ms) {
@@ -103,9 +136,12 @@ using fn_method_get_param = void* (*)(void*, uint32_t);
 using fn_type_get_type = int (*)(void*);
 using fn_string_new = Il2CppString* (*)(const char*);
 using fn_string_new_utf16 = Il2CppString* (*)(const uint16_t*, int32_t);
-using fn_gchandle_new = uint32_t (*)(void*, bool);
-using fn_gchandle_get_target = void* (*)(uint32_t);
-using fn_gchandle_free = void (*)(uint32_t);
+// GC-хэндл: в старых il2cpp — uint32_t, в новых (Il2CppGCHandle) — размером с указатель.
+// Храним uintptr_t: старый API читает только w0, новый получает значение целиком.
+using GcHandle = uintptr_t;
+using fn_gchandle_new = GcHandle (*)(void*, bool);
+using fn_gchandle_get_target = void* (*)(GcHandle);
+using fn_gchandle_free = void (*)(GcHandle);
 
 struct Api {
     fn_domain_get domain;
@@ -128,6 +164,7 @@ struct Api {
     fn_gchandle_free rootFree;
 } A{};
 
+#if defined(__ANDROID__)
 // Экспорт libil2cpp.so: таблица символов читается прямо из загруженного образа
 // (dlsym из нашего пространства имён линкера библиотеку игры может не увидеть).
 struct Lib {
@@ -200,6 +237,32 @@ void* sym(const Syms& s, const char* name) {
     return nullptr;
 }
 
+// Ждёт загрузки libil2cpp.so и читает её таблицу символов
+Syms g_syms;
+bool il2cppLoaded() {
+    Lib lib;
+    dl_iterate_phdr(phdrCb, &lib);
+    if (!lib.base) return false;
+    if (!loadSyms(lib, &g_syms)) g_syms.count = 0;
+    return true;
+}
+void* il2cppSym(const char* name) { return g_syms.count ? sym(g_syms, name) : nullptr; }
+#else
+void* g_il2cpp = nullptr;
+bool il2cppLoaded() {
+    for (uint32_t i = 0, n = _dyld_image_count(); i < n; i++) {
+        const char* nm = _dyld_get_image_name(i);
+        if (nm && strstr(nm, "/GameAssembly.dylib")) {
+            // образ уже в списке dyld, но может ещё догружаться — тогда RTLD_NOLOAD вернёт NULL
+            if (!g_il2cpp) g_il2cpp = dlopen(nm, RTLD_LAZY | RTLD_NOLOAD);
+            return g_il2cpp && dlsym(g_il2cpp, "il2cpp_domain_get");
+        }
+    }
+    return false;
+}
+void* il2cppSym(const char* name) { return g_il2cpp ? dlsym(g_il2cpp, name) : nullptr; }
+#endif
+
 void* findClass(const char* ns, const char* name) {
     void* d = A.domain();
     if (!d) return nullptr;
@@ -257,7 +320,7 @@ Memo* g_memo = nullptr;
  */
 struct StrSlot {
     uint32_t off;    // смещение в словаре, kEmpty — пусто
-    uint32_t handle;
+    GcHandle handle;
     Il2CppString* obj;
 };
 constexpr uint32_t kStrCap = 16384;
@@ -438,8 +501,8 @@ using SetPageFn = void (*)(void*, int32_t, void*);
 SetPageFn g_setPage = nullptr;
 void* g_setPageMi = nullptr;
 
-struct OrigEntry { uint32_t weak, en; };   // слабая ссылка на поле, сильная — на английскую строку
-struct MarqEntry { uint32_t weak; int32_t mode; };
+struct OrigEntry { GcHandle weak, en; };   // слабая ссылка на поле, сильная — на английскую строку
+struct MarqEntry { GcHandle weak; int32_t mode; };
 std::unordered_map<void*, OrigEntry> g_origReg;
 std::unordered_map<void*, MarqEntry> g_marqReg;
 constexpr size_t kOrigMax = 600, kMarqMax = 200;
@@ -578,6 +641,10 @@ void* origPoll(void*) {
         int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
         bool ok = false, state = false;
         if (s >= 0) {
+#if defined(__APPLE__)
+            int one = 1;
+            setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
             timeval tv{2, 0};
             setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
@@ -728,7 +795,7 @@ void setupExtras() {
             say("оригинал: не удалось включить");
         } else {
             pthread_detach(t);
-            say("переключатель «оригинал»: вкл (плитка в шторке)");
+            say("переключатель «оригинал»: вкл (%s)", kOrigWhere);
         }
     }
     if (!g_marquee && !g_original) return;
@@ -742,22 +809,18 @@ void setupExtras() {
 
 void* worker(void*) {
     int64_t t0 = nowMs();
-    Lib lib;
-    while (!lib.base) {
-        dl_iterate_phdr(phdrCb, &lib);
-        if (lib.base) break;
+    while (!il2cppLoaded()) {
         if (nowMs() - t0 > 180000) {
-            say("libil2cpp.so не загрузилась за 3 минуты — перевод не подключён");
+            say("%s не загрузилась за 3 минуты — перевод не подключён", kIl2cppLib);
             return nullptr;
         }
         sleepMs(100);
     }
-    Syms s;
-    if (!loadSyms(lib, &s)) {
-        say("не прочитана таблица символов libil2cpp.so — остаёмся на английском");
+    if (!il2cppSym("il2cpp_domain_get")) {
+        say("не прочитаны символы %s — остаёмся на английском", kIl2cppLib);
         return nullptr;
     }
-#define NEED(f, n) A.f = reinterpret_cast<decltype(A.f)>(sym(s, n))
+#define NEED(f, n) A.f = reinterpret_cast<decltype(A.f)>(il2cppSym(n))
     NEED(domain, "il2cpp_domain_get");
     NEED(assemblies, "il2cpp_domain_get_assemblies");
     NEED(image, "il2cpp_assembly_get_image");
@@ -836,12 +899,16 @@ void* worker(void*) {
         g_hookCount ? ("работают " + g_installed).c_str() : "ни один хук не установлен",
         g_dict.header().pairs, g_dict.regexCount(), g_fit ? "вкл" : "выкл", g_fontFix ? "вкл" : "выкл",
         static_cast<long long>(nowMs() - t0));
+#if defined(__ANDROID__)
     if (g_hookCount && g_logFd >= 0) {
         static const char kReady[] = "\x01READY\n";   // компаньон отметит в статусе модуля
         send(g_logFd, kReady, sizeof(kReady) - 1, MSG_NOSIGNAL | MSG_DONTWAIT);
     }
+#endif
     return nullptr;
 }
+
+#if defined(__ANDROID__)
 
 /* ------------------------------------------------------ обмен с компаньоном */
 
@@ -1124,3 +1191,76 @@ void companion(int sock) {
 
 REGISTER_ZYGISK_MODULE(Module)
 REGISTER_ZYGISK_COMPANION(companion)
+
+#else  // __APPLE__
+
+/* ------------------------------------------------------ вход macOS (dylib) */
+
+bool isGameProcess() {
+    char path[4096];
+    uint32_t sz = sizeof(path);
+    if (_NSGetExecutablePath(path, &sz) != 0) return false;
+    const char* slash = strrchr(path, '/');
+    return slash && strcmp(slash + 1, "MTGA") == 0 && strstr(path, "/Contents/MacOS/");
+}
+
+std::string ruDir() {
+    if (const char* d = getenv("MTGA_RU_DIR"); d && *d) return d;
+    const char* home = getenv("HOME");
+    return std::string(home ? home : "") + "/Library/Application Support/MTGA-RU/runtime";
+}
+
+bool mapDict(const std::string& path, std::string* err) {
+    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        *err = "нет словаря " + path + " (выберите перевод в MTGA RU)";
+        return false;
+    }
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || st.st_size < static_cast<off_t>(sizeof(Header))) {
+        close(fd);
+        *err = "словарь пуст";
+        return false;
+    }
+    void* p = mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) {
+        *err = "не удалось отобразить словарь";
+        return false;
+    }
+    g_map = p;
+    g_mapSize = st.st_size;
+    if (!g_dict.open(p, g_mapSize, err)) return false;
+    g_flags = g_dict.header().flags;
+    g_port = static_cast<uint16_t>(g_dict.header().port ? g_dict.header().port : 8737);
+    return true;
+}
+
+void macEntry() {
+    if (!isGameProcess()) return;
+    // дочерние процессы игры (крэш-репортер и т. п.) агента не наследуют
+    unsetenv("DYLD_INSERT_LIBRARIES");
+    g_t0 = nowMs();
+    std::string dir = ruDir();
+    g_logFd = open((dir + "/mtga_ru.log").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    say("mtga-ru нативный агент (macOS arm64) запущен");
+    std::string err;
+    if (!mapDict(dir + "/dict.bin", &err)) {
+        say("нативный агент: %s — остаёмся на английском", err.c_str());
+        return;
+    }
+    say("словарь %u пар (%zu КБ, отображён в память), жду il2cpp", g_dict.header().pairs, g_mapSize / 1024);
+    pthread_t t;
+    if (pthread_create(&t, nullptr, worker, nullptr) == 0) pthread_detach(t);
+}
+
+// Не __attribute__((constructor)): такая функция может выполниться раньше динамической
+// инициализации глобальных объектов этого файла (g_dict и др.) и те затрут уже открытый
+// словарь. Глобальный объект в конце файла инициализируется последним — после всех.
+struct MacInit {
+    MacInit() { macEntry(); }
+} g_macInit;
+
+}  // namespace
+
+#endif

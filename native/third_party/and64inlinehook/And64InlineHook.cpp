@@ -32,7 +32,16 @@
 #include <string.h>
 #include <errno.h>
 #include <sys/mman.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <libkern/OSCacheControl.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <pthread.h>
+#include <stdio.h>
+#else
 #include <android/log.h>
+#endif
 
 #if defined(__aarch64__)
 
@@ -41,8 +50,12 @@
 #define   A64_MAX_REFERENCES   (A64_MAX_INSTRUCTIONS * 2)
 #define   A64_NOP              0xd503201fu
 #define   A64_JNIEXPORT        __attribute__((visibility("default")))
-#define   A64_LOGE(...)        ((void)__android_log_print(ANDROID_LOG_ERROR, "A64_HOOK", __VA_ARGS__))
-#ifndef NDEBUG
+#if defined(__APPLE__)
+# define  A64_LOGE(...)        ((void)fprintf(stderr, "A64_HOOK: " __VA_ARGS__), (void)fputc('\n', stderr))
+#else
+# define  A64_LOGE(...)        ((void)__android_log_print(ANDROID_LOG_ERROR, "A64_HOOK", __VA_ARGS__))
+#endif
+#if !defined(NDEBUG) && !defined(__APPLE__)
 # define  A64_LOGI(...)        ((void)__android_log_print(ANDROID_LOG_INFO, "A64_HOOK", __VA_ARGS__))
 #else
 # define  A64_LOGI(...)        ((void)0)
@@ -110,7 +123,7 @@ public:
 #define __intval(p)                reinterpret_cast<intptr_t>(p)
 #define __uintval(p)               reinterpret_cast<uintptr_t>(p)
 #define __ptr(p)                   reinterpret_cast<void *>(p)
-#define __page_size                4096
+#define __page_size                (static_cast<uintptr_t>(::getpagesize()))   // 16K on Apple Silicon and some Android devices
 #define __page_align(n)            __align_up(static_cast<uintptr_t>(n), __page_size)
 #define __ptr_align(x)             __ptr(__align_down(reinterpret_cast<uintptr_t>(x), __page_size))
 #define __align_up(x, n)           (((x) + ((n) - 1)) & ~((n) - 1))
@@ -484,7 +497,13 @@ extern "C" {
     // and published to the caller BEFORE the original function is patched.
     static uint32_t *AllocateTrampolinePage()
     {
+#if defined(__APPLE__)
+        // Apple Silicon: RWX only through MAP_JIT, writable per-thread via pthread_jit_write_protect_np
+        void *p = ::mmap(NULL, __page_size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
+        if (p != MAP_FAILED) pthread_jit_write_protect_np(0);
+#else
         void *p = ::mmap(NULL, __page_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#endif
         if (p == MAP_FAILED) {
             A64_LOGE("trampoline mmap failed, errno = %d", errno);
             return NULL;
@@ -494,12 +513,57 @@ extern "C" {
 
     static bool SealTrampoline(uint32_t *t)
     {
+#if defined(__APPLE__)
+        pthread_jit_write_protect_np(1);
+        sys_icache_invalidate(t, A64_MAX_INSTRUCTIONS * 10u * sizeof(uint32_t));
+        return true;
+#else
         __flush_cache(t, A64_MAX_INSTRUCTIONS * 10u * sizeof(uint32_t));
         if (::mprotect(__ptr_align(t), __page_size, PROT_READ | PROT_EXEC) != 0) {
             A64_LOGE("trampoline mprotect(R-X) failed, errno = %d", errno);
             return false;
         }
         return true;
+#endif
+    }
+
+    // Writes n bytes over code. Apple: signed text pages are never RWX; take a private copy
+    // (VM_PROT_COPY) writable, write, return it to R-X. The process has no hardened runtime, so
+    // the modified page is accepted (Frida does the same).
+    static bool WriteCode(void *dst, const void *src, size_t n)
+    {
+        uintptr_t page = __align_down(reinterpret_cast<uintptr_t>(dst), __page_size);
+        uintptr_t end = __align_up(reinterpret_cast<uintptr_t>(dst) + n, __page_size);
+#if defined(__APPLE__)
+        mach_port_t task = mach_task_self();
+        kern_return_t kr = mach_vm_protect(task, page, end - page, FALSE,
+                                           VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY);
+        bool rwx = kr == KERN_SUCCESS;
+        if (!rwx) kr = mach_vm_protect(task, page, end - page, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+        if (kr != KERN_SUCCESS) {
+            A64_LOGE("mach_vm_protect(RW) failed, kr = %d, p = %p", kr, dst);
+            return false;
+        }
+        memcpy(dst, src, n);
+        sys_icache_invalidate(dst, n);
+        kr = mach_vm_protect(task, page, end - page, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+        if (kr != KERN_SUCCESS) A64_LOGE("mach_vm_protect(RX) failed, kr = %d, p = %p (rwx=%d)", kr, dst, rwx);
+        return kr == KERN_SUCCESS;
+#else
+        if (::mprotect(reinterpret_cast<void *>(page), end - page, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+            A64_LOGE("mprotect failed with errno = %d, p = %p, size = %zu", errno, dst, n);
+            return false;
+        }
+        if (n == sizeof(uint32_t)) {
+            uint32_t w;
+            memcpy(&w, src, sizeof(w));
+            __sync_lock_test_and_set(static_cast<uint32_t *>(dst), w);
+        } else {
+            memcpy(dst, src, n);
+        }
+        __flush_cache(dst, n);
+        return true;
+#endif
     }
 
     //-------------------------------------------------------------------------
@@ -536,21 +600,17 @@ extern "C" {
                 } //if
             } //if
 
-            if (__make_rwx(original, 5 * sizeof(uint32_t)) == 0) {
-                if (count == 5) {
-                    original[0] = A64_NOP;
-                    ++original;
-                } //if
-                original[0] = 0x58000051u; // LDR X17, #0x8
-                original[1] = 0xd61f0220u; // BR X17
-                *reinterpret_cast<int64_t *>(original + 2) = __intval(replace);
-                __flush_cache(symbol, 5 * sizeof(uint32_t));
-
-                A64_LOGI("inline hook %p->%p successfully! %zu bytes overwritten",
-                         symbol, replace, 5 * sizeof(uint32_t));
+            uint32_t patch[5];
+            uint32_t *w = patch;
+            if (count == 5) *w++ = A64_NOP;
+            w[0] = 0x58000051u; // LDR X17, #0x8
+            w[1] = 0xd61f0220u; // BR X17
+            int64_t target = __intval(replace);
+            memcpy(w + 2, &target, sizeof(target));
+            size_t bytes = static_cast<size_t>(count) * sizeof(uint32_t);
+            if (WriteCode(original, patch, bytes)) {
+                A64_LOGI("inline hook %p->%p successfully! %zu bytes overwritten", symbol, replace, bytes);
             } else {
-                A64_LOGE("mprotect failed with errno = %d, p = %p, size = %zu",
-                         errno, original, 5 * sizeof(uint32_t));
                 trampoline = NULL;
             } //if
         } else {
@@ -566,15 +626,10 @@ extern "C" {
                 } //if
             } //if
 
-            if (__make_rwx(original, 1 * sizeof(uint32_t)) == 0) {
-                __sync_cmpswap(original, *original, 0x14000000u | (pc_offset & mask)); // "B" ADDR_PCREL26
-                __flush_cache(symbol, 1 * sizeof(uint32_t));
-
-                A64_LOGI("inline hook %p->%p successfully! %zu bytes overwritten",
-                         symbol, replace, 1 * sizeof(uint32_t));
+            uint32_t b = 0x14000000u | (pc_offset & mask); // "B" ADDR_PCREL26
+            if (WriteCode(original, &b, sizeof(b))) {
+                A64_LOGI("inline hook %p->%p successfully! %zu bytes overwritten", symbol, replace, sizeof(b));
             } else {
-                A64_LOGE("mprotect failed with errno = %d, p = %p, size = %zu",
-                         errno, original, 1 * sizeof(uint32_t));
                 trampoline = NULL;
             } //if
         } //if
