@@ -433,6 +433,9 @@ public class PackStore {
     /** Мастер-словарь проекта: GitHub Releases, тег dict-master (prerelease, автообновление его не трогает). */
     public static final String DEFAULT_SYNC_URL =
             "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-master.zip";
+    /** Второй словарь проекта: перевод, сделанный Claude (тег dict-claude). */
+    public static final String CLAUDE_SYNC_URL =
+            "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-claude/dict-claude.zip";
     private static final int MAX_DOWNLOAD = 256 * 1024 * 1024;
 
     public String syncUrl() {

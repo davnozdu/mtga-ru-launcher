@@ -144,6 +144,8 @@ public class MainActivity extends Activity {
         }
         Fgs.visible = true;
         Fgs.start(this);
+        // кнопка поверх игры (журнал партий): поднимаем, если включена и разрешена
+        if (Journal.bubbleOn(this) && !BubbleService.running) BubbleService.start(this);
         Intent confirm = Updater.pendingConfirm;
         if (confirm != null) {
             Updater.pendingConfirm = null;

@@ -1,0 +1,1026 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Журнал партий — MTGA RU</title>
+<style>
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{background:#101010;color:#e8e8e8;font:15px/1.45 -apple-system,Segoe UI,Roboto,sans-serif;margin:0 auto;padding:12px;max-width:980px;overflow-wrap:anywhere}
+a{color:#7ec97e;text-decoration:none}
+h1{font-size:18px;margin:4px 0 10px}h2{font-size:15px;margin:18px 0 8px;color:#9fd}h3{font-size:14px;margin:12px 0 6px;color:#cde}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;position:sticky;top:0;background:#101010;padding:6px 0;z-index:5}
+nav a{padding:8px 12px;border-radius:8px;background:#1b1b1b;border:1px solid #2a2a2a;color:#ddd}
+nav a.on{background:#2f7d4f;border-color:#2f7d4f;color:#fff}
+.card{background:#1b1b1b;border:1px solid #2a2a2a;border-radius:10px;padding:12px;margin:10px 0}
+.muted{color:#8a8a8a;font-size:13px}.ok{color:#7ec97e}.warn{color:#e0b050}.bad{color:#e07070}
+button,.btn{background:#2f7d4f;color:#fff;border:0;border-radius:8px;padding:9px 14px;font:inherit;cursor:pointer;min-height:40px}
+button.gray{background:#333}button.red{background:#7d2f2f}button.small{padding:4px 10px;min-height:32px;font-size:13px}
+button:disabled{opacity:.5}
+input[type=text],input[type=search],textarea,select{width:100%;background:#0b0b0b;color:#e8e8e8;border:1px solid #2a2a2a;border-radius:8px;padding:9px;font:inherit}
+textarea{min-height:90px;font-size:13px}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.grow{flex:1 1 180px}
+.list .it{display:flex;gap:10px;align-items:center;padding:10px;border-bottom:1px solid #242424;cursor:pointer}
+.list .it:last-child{border-bottom:0}
+.res{font-weight:600;min-width:72px}.res.win{color:#7ec97e}.res.loss{color:#e07070}.res.draw{color:#bbb}
+.pips{letter-spacing:1px;font-weight:700}
+.pW{color:#f3e9b5}.pU{color:#6fb3ff}.pB{color:#b59bd6}.pR{color:#ff7a5c}.pG{color:#6fd18a}.pC{color:#aaa}
+.cards{display:flex;flex-wrap:wrap;gap:6px}
+.cc{position:relative;width:96px;font-size:11px;line-height:1.2;text-align:center}
+.cc img{width:96px;height:134px;border-radius:5px;background:#222;display:block;object-fit:contain}
+.cc .nm{display:block;margin-top:2px;color:#ccc;height:2.4em;overflow:hidden}
+.cc.tap img{transform:rotate(12deg)}
+.cc .star{position:absolute;top:2px;right:2px;width:30px;height:30px;border-radius:15px;border:0;background:rgba(0,0,0,.65);color:#ddd;font-size:17px;padding:0;min-height:0;cursor:pointer}
+.cc .star.on{color:#ffd54a}
+.cc .pt{position:absolute;bottom:2.8em;right:3px;background:rgba(0,0,0,.75);border-radius:4px;padding:0 4px;font-size:12px;color:#fff}
+.cc .noimg{width:96px;height:134px;border-radius:5px;background:#1f2430;display:flex;align-items:center;justify-content:center;padding:4px;color:#bbb}
+.mini .cc{width:64px}.mini .cc img,.mini .cc .noimg{width:64px;height:90px}
+.ev{padding:3px 0;font-size:14px}.ev .who{color:#9ab}.ev .who.o{color:#e0a070}
+.turn{border-top:1px solid #262626;padding:8px 0}
+.turn summary{cursor:pointer;padding:6px 0;font-weight:600;list-style:none}
+.turn summary::-webkit-details-marker{display:none}
+.side{font-size:12px;color:#aaa;margin:4px 0}
+.chip{display:inline-block;padding:6px 11px;border-radius:16px;background:#222;border:1px solid #333;cursor:pointer;margin:2px;user-select:none}
+.chip.on{background:#2f7d4f;border-color:#2f7d4f}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.tabs button{background:#262626}.tabs button.on{background:#2f7d4f}
+.pre{white-space:pre-wrap;font-size:13px}
+.zoom{position:fixed;inset:0;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
+.zoom .box{max-width:520px;width:100%;max-height:100%;overflow:auto;background:#161616;border-radius:12px;padding:12px}
+.zoom img{width:100%;max-width:488px;border-radius:12px;display:block;margin:0 auto}
+.live body,body.live{padding:6px;font-size:14px}
+body.live nav{display:none}
+.bar{height:6px;background:#222;border-radius:3px;overflow:hidden}.bar i{display:block;height:100%;background:#2f7d4f}
+</style>
+</head>
+<body>
+<nav id="nav">
+  <a href="#/" data-r="">Журнал</a>
+  <a href="#/b" data-r="b">Закладки</a>
+  <a href="#/d" data-r="d">Колоды</a>
+  <a href="#/s" data-r="s">Источники</a>
+  <a href="/" id="home">← Лаунчер</a>
+</nav>
+<div id="app"><div class="muted">Загрузка…</div></div>
+<script src="/journal/matchlog.js"></script>
+<script>
+(function () {
+'use strict';
+var ML = window.MatchLog;
+var $app = document.getElementById('app');
+var LIVE = /[?&]live=1/.test(location.search);
+if (LIVE) document.body.classList.add('live');
+
+/* ------------------------------------------------------------------ API */
+
+function q(o) {
+  var s = [];
+  for (var k in o) if (o[k] !== undefined && o[k] !== null) s.push(encodeURIComponent(k) + '=' + encodeURIComponent(o[k]));
+  return s.join('&');
+}
+function api(path, params) {
+  return fetch('/api/journal/' + path + (params ? '?' + q(params) : ''), { cache: 'no-store', credentials: 'same-origin' })
+    .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+}
+function post(path, params, body) {
+  return fetch('/api/journal/' + path + (params ? '?' + q(params) : ''), {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? '{}' : JSON.stringify(body)
+  }).then(function (r) { return r.json().catch(function () { return { ok: r.ok }; }); });
+}
+var kvCache = {};
+function kvGet(key, dflt) {
+  if (kvCache[key] !== undefined) return Promise.resolve(kvCache[key]);
+  return fetch('/api/journal/kv?' + q({ key: key }), { cache: 'no-store', credentials: 'same-origin' })
+    .then(function (r) { return r.status === 404 ? dflt : r.json(); })
+    .then(function (v) { if (v === undefined || v === null) v = dflt; kvCache[key] = v; return v; })
+    .catch(function () { return dflt; });
+}
+function kvPut(key, val) {
+  kvCache[key] = val;
+  return post('kv', { key: key }, val);
+}
+function kvDel(key) {
+  delete kvCache[key];
+  return post('kv-del', { key: key });
+}
+
+/* ------------------------------------------------------------------ карты */
+
+var cardInfo = {};       // grp → инфо с сервера (база игры + перевод)
+var pendingIds = {};
+var pendingTimer = null;
+var pendingWaiters = [];
+/** Пакетная подгрузка сведений о картах: сколько бы раз ни попросили — один запрос. */
+function needCards(ids) {
+  var miss = [];
+  for (var i = 0; i < ids.length; i++) {
+    var g = +ids[i];
+    if (g > 0 && !cardInfo[g] && !pendingIds[g]) { pendingIds[g] = 1; miss.push(g); }
+  }
+  return new Promise(function (resolve) {
+    pendingWaiters.push(resolve);
+    if (pendingTimer) return;
+    pendingTimer = setTimeout(flushCards, miss.length ? 15 : 0);
+  });
+}
+function flushCards() {
+  pendingTimer = null;
+  var ids = Object.keys(pendingIds);
+  pendingIds = {};
+  var waiters = pendingWaiters;
+  pendingWaiters = [];
+  var chunks = [];
+  for (var i = 0; i < ids.length; i += 150) chunks.push(ids.slice(i, i + 150));
+  Promise.all(chunks.map(function (c) {
+    return api('cards', { ids: c.join(',') }).then(function (r) {
+      var cs = (r && r.cards) || {};
+      for (var k in cs) cardInfo[k] = cs[k];
+      for (var j = 0; j < c.length; j++) if (!cardInfo[c[j]]) cardInfo[c[j]] = { missing: 1 };
+    }).catch(function () {});
+  })).then(function () { waiters.forEach(function (w) { w(); }); });
+}
+function nameOf(g, local) {
+  var c = cardInfo[g];
+  if (c && (c.ru || c.en)) return c.ru || c.en;
+  return '#' + g;
+}
+function esc(s) {
+  return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+function imgUrl(g, size) {
+  var c = cardInfo[g] || {};
+  return '/api/journal/img?' + q({ id: g, name: c.en || '', size: size || 's' });
+}
+/** Плитка карты. Картинка грузится лениво (loading=lazy) и кэшируется сервером на диске. */
+function tile(g, opts) {
+  opts = opts || {};
+  var cls = 'cc' + (opts.tap ? ' tap' : '');
+  var h = '<div class="' + cls + '" data-g="' + g + '">';
+  if (g > 0) {
+    h += '<img loading="lazy" decoding="async" alt="" src="' + esc(imgUrl(g, 's')) + '" onerror="this.outerHTML=\'<div class=noimg>' + esc(nameOf(g)).replace(/'/g, '') + '</div>\'">';
+  } else {
+    h += '<div class="noimg">скрыто</div>';
+  }
+  if (opts.pt) h += '<span class="pt">' + esc(opts.pt) + '</span>';
+  if (opts.star && g > 0) h += '<button class="star' + (bookmarks[g] ? ' on' : '') + '" data-star="' + g + '" title="В закладки">★</button>';
+  h += '<span class="nm">' + esc(g > 0 ? nameOf(g) : 'карта соперника') + '</span></div>';
+  return h;
+}
+
+/* ------------------------------------------------------------------ закладки */
+
+var bookmarks = {};
+function loadBookmarks() {
+  return kvGet('bookmarks', {}).then(function (b) { bookmarks = b || {}; });
+}
+function toggleBookmark(g, ctx) {
+  g = +g;
+  if (bookmarks[g]) delete bookmarks[g];
+  else bookmarks[g] = { g: g, at: Date.now(), from: ctx && ctx.match || '', c: ctx && ctx.c || '', ty: ctx && ctx.ty || [] };
+  var all = document.querySelectorAll('[data-star="' + g + '"]');
+  for (var i = 0; i < all.length; i++) all[i].classList.toggle('on', !!bookmarks[g]);
+  return kvPut('bookmarks', bookmarks);
+}
+
+/* ------------------------------------------------------------------ чтение лога */
+
+var CHUNK = 4 * 1024 * 1024;
+var ingestBusy = null;
+
+function hex(u8) {
+  var s = '';
+  for (var i = 0; i < u8.length; i++) s += (u8[i] < 16 ? '0' : '') + u8[i].toString(16);
+  return s;
+}
+function readBytes(id, from, max) {
+  return fetch('/api/journal/read?' + q({ id: id, from: from, max: max }), { cache: 'no-store', credentials: 'same-origin' })
+    .then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      var size = +(r.headers.get('X-Size') || 0);
+      return r.arrayBuffer().then(function (b) { return { bytes: new Uint8Array(b), size: size }; });
+    });
+}
+
+/** Индекс журнала: краткие строки матчей. */
+function indexRow(m) {
+  var my = {}, op = {};
+  for (var g in m.cards) {
+    var c = m.cards[g].c || '';
+    var mine = false, opp = false;
+    for (var i = 0; i < m.games.length; i++) {
+      if (m.games[i].mine[g]) mine = true;
+      if (m.games[i].opp[g]) opp = true;
+    }
+    for (var j = 0; j < c.length; j++) { if (mine) my[c[j]] = 1; if (opp) op[c[j]] = 1; }
+  }
+  var turns = 0;
+  m.games.forEach(function (gm) { if (gm.turns.length) turns += gm.turns[gm.turns.length - 1].n; });
+  var order = 'WUBRG';
+  function pips(o) { var s = ''; for (var i = 0; i < 5; i++) if (o[order[i]]) s += order[i]; return s; }
+  return { id: m.id, at: m.startedAt, end: m.endedAt, ev: m.eventId, res: m.result, opp: m.oppName,
+    my: pips(my), op: pips(op), games: m.games.length, turns: turns, done: m.complete };
+}
+function matchKey(id) { return 'm-' + String(id).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 72); }
+
+var settings = { keep: 100 };
+function loadSettings() {
+  return kvGet('settings', {}).then(function (v) { for (var k in v) settings[k] = v[k]; return settings; });
+}
+function keepCount() {
+  var n = parseInt(settings.keep, 10);
+  return n >= 10 && n <= 5000 ? n : 100;
+}
+
+var liveParsers = {};   // для живого режима: парсер не пересоздаётся между опросами
+
+/**
+ * Дочитывает источники с сохранённых смещений. Ничего не перечитывается заново:
+ * незаконченный матч продолжается со смещения его начала.
+ */
+function ingest(progress) {
+  if (ingestBusy) return ingestBusy;
+  ingestBusy = Promise.all([api('sources'), kvGet('src-state', {}), kvGet('index', []), loadSettings()]).then(function (r) {
+    var sources = r[0].sources || [];
+    var state = r[1] || {};
+    var index = r[2] || [];
+    var byId = {};
+    index.forEach(function (x) { byId[x.id] = x; });
+    var changed = 0;
+    var seq = Promise.resolve();
+    sources.forEach(function (src) {
+      seq = seq.then(function () { return ingestOne(src, state, byId, progress).then(function (n) { changed += n; }); });
+    });
+    return seq.then(function () {
+      var arr = Object.keys(byId).map(function (k) { return byId[k]; });
+      arr.sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+      var keep = keepCount();
+      if (arr.length > keep) {
+        // старые матчи удаляются вместе с заметками и разбором; картинки карт для закладок живут в кэше отдельно
+        arr.slice(keep).forEach(function (x) { kvDel(matchKey(x.id)); });
+        arr = arr.slice(0, keep);
+        changed++;
+      }
+      return Promise.all([kvPut('src-state', state), changed ? kvPut('index', arr) : null]).then(function () { return changed; });
+    });
+  }).then(function (n) { ingestBusy = null; return n; }, function (e) { ingestBusy = null; throw e; });
+  return ingestBusy;
+}
+
+function ingestOne(src, state, byId, progress) {
+  var st = state[src.id] || { off: 0, tail: '' };
+  var start = st.off || 0;
+  var check = (start > 0 && start <= src.size && st.tail)
+    ? readBytes(src.id, start - st.tail.length / 2, st.tail.length / 2).then(function (r) { return hex(r.bytes) === st.tail; })
+    : Promise.resolve(start === 0 || false);
+  return check.then(function (same) {
+    if (!same || start > src.size) start = 0;
+    if (start >= src.size) return 0;
+    var keep = LIVE ? liveParsers[src.id] : null;
+    var parser, scanner;
+    if (keep && keep.off === start) { parser = keep.p; scanner = keep.s; }
+    else {
+      parser = new ML.Parser();
+      scanner = new ML.Scanner(src.kind, function (o, off, h) { parser.entry(o, off, h); });
+    }
+    var off = start, readTo = start;
+    function step() {
+      if (off >= src.size) return Promise.resolve();
+      return readBytes(src.id, off, CHUNK).then(function (r) {
+        if (!r.bytes.length) { off = src.size; return; }
+        readTo = scanner.push(r.bytes, off);
+        off += r.bytes.length;
+        if (progress) progress(src, off);
+        return step();
+      });
+    }
+    return step().then(function () {
+      var saves = [];
+      var n = 0;
+      // сохраняем только последние матчи, сколько разрешено хранить
+      parser.order.slice(-keepCount()).forEach(function (id) {
+        var m = parser.matches[id];
+        if (!m.games.length) return;
+        var rec = ML.exportMatch(m);
+        var prev = byId[id];
+        // уже сохранённый законченный матч не перезаписываем (там могут быть заметки)
+        if (prev && prev.done && !rec.complete) return;
+        n++;
+        byId[id] = indexRow(rec);
+        saves.push(kvGet(matchKey(id), null).then(function (old) {
+          if (old && old.note) rec.note = old.note;
+          if (old && old.review) rec.review = old.review;
+          kvCache[matchKey(id)] = undefined;
+          return kvPut(matchKey(id), rec);
+        }));
+      });
+      var safe = parser.safeOffset(readTo);
+      return Promise.all(saves).then(function () {
+        if (LIVE && safe < readTo) {
+          liveParsers[src.id] = { p: parser, s: scanner, off: off };   // в живом режиме держим разбор
+        } else delete liveParsers[src.id];
+        var tailLen = Math.min(64, safe);
+        if (safe === 0) { state[src.id] = { off: 0, tail: '' }; return n; }
+        return readBytes(src.id, safe - tailLen, tailLen).then(function (t) {
+          state[src.id] = { off: safe, tail: hex(t.bytes), size: src.size };
+          return n;
+        });
+      });
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ отрисовка */
+
+var FORMAT = [
+  [/^Traditional_Ladder/, 'Рейтинг, Bo3'], [/^Ladder/, 'Рейтинг'], [/^Play/, 'Игра'], [/^Traditional_Play/, 'Игра, Bo3'],
+  [/^PremierDraft/, 'Премьер-драфт'], [/^QuickDraft/, 'Быстрый драфт'], [/^TradDraft/, 'Драфт Bo3'], [/^Sealed/, 'Силед'],
+  [/^Historic_Ladder/, 'Историческая лестница'], [/^Brawl/, 'Бравл'], [/^Alchemy/, 'Алхимия'], [/^DirectGame/, 'Дружеская'],
+  [/^Constructed_Event/, 'Конструированный ивент'], [/Explorer/, 'Эксплорер'], [/Timeless/, 'Таймлесс'], [/^ColorChallenge/, 'Цветовой вызов']
+];
+function fmtName(e) {
+  if (!e) return '';
+  for (var i = 0; i < FORMAT.length; i++) if (FORMAT[i][0].test(e)) return FORMAT[i][1];
+  return e.replace(/_/g, ' ');
+}
+var RES = { win: 'Победа', loss: 'Поражение', draw: 'Ничья', '': 'идёт…' };
+function fmtDate(t) {
+  if (!t) return '';
+  var d = new Date(t);
+  function p(n) { return (n < 10 ? '0' : '') + n; }
+  return p(d.getDate()) + '.' + p(d.getMonth() + 1) + '.' + d.getFullYear() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+function pips(s) {
+  if (!s) return '<span class="pips pC">◇</span>';
+  return '<span class="pips">' + s.split('').map(function (c) { return '<span class="p' + c + '">' + c + '</span>'; }).join('') + '</span>';
+}
+function setNav(r) {
+  var as = document.querySelectorAll('#nav a[data-r]');
+  for (var i = 0; i < as.length; i++) as[i].classList.toggle('on', as[i].getAttribute('data-r') === r);
+}
+
+/* --- список матчей --- */
+function viewList() {
+  setNav('');
+  $app.innerHTML = '<h1>Журнал партий</h1><div class="card"><div class="row"><button id="refresh">Обновить из лога</button>' +
+    '<span id="prog" class="muted"></span></div><div class="muted" style="margin-top:6px">Только то, что вы видели в игре: ' +
+    'карты соперника в руке и библиотеке не показываются, пока он их не открыл.</div></div><div id="lst" class="card list"><div class="muted">…</div></div>';
+  document.getElementById('refresh').onclick = function () { doIngest().then(renderList); };
+  renderList().then(function () { return doIngest(); }).then(function (n) { if (n) renderList(); });
+}
+function doIngest() {
+  var pr = document.getElementById('prog');
+  if (pr) pr.textContent = 'читаю лог…';
+  return ingest(function (src, off) {
+    if (pr) pr.textContent = src.name + ': ' + Math.round(off / src.size * 100) + '%';
+  }).then(function (n) {
+    if (pr) pr.textContent = n ? 'новых и обновлённых матчей: ' + n : 'новых матчей нет';
+    return n;
+  }).catch(function (e) {
+    if (pr) pr.textContent = 'не удалось прочитать лог: ' + e.message;
+    return 0;
+  });
+}
+function renderList() {
+  return kvGet('index', []).then(function (idx) {
+    var el = document.getElementById('lst');
+    if (!el) return;
+    if (!idx.length) {
+      el.innerHTML = '<div class="muted">Пока пусто. Включите в игре «Options → Account → Detailed Logs (Plugin Support)», ' +
+        'перезапустите игру и сыграйте матч. Потом нажмите «Обновить из лога». Подробности — во вкладке «Источники».</div>';
+      return;
+    }
+    var stats = { win: 0, loss: 0 };
+    idx.forEach(function (x) { if (stats[x.res] !== undefined) stats[x.res]++; });
+    var total = stats.win + stats.loss;
+    var h = '<div class="muted" style="padding:0 10px 8px">Матчей: ' + idx.length + (total ? ' · побед ' + Math.round(stats.win / total * 100) + '%' : '') + '</div>';
+    h += idx.map(function (x) {
+      return '<div class="it" data-m="' + esc(x.id) + '"><span class="res ' + esc(x.res) + '">' + esc(RES[x.res || ''] || x.res) + '</span>' +
+        '<span class="grow">' + pips(x.my) + ' против ' + pips(x.op) + (x.opp ? ' <span class="muted">' + esc(x.opp) + '</span>' : '') +
+        '<br><span class="muted">' + esc(fmtName(x.ev)) + ' · ' + esc(fmtDate(x.at)) + ' · игр ' + x.games + ', ходов ' + x.turns + '</span></span></div>';
+    }).join('');
+    el.innerHTML = h;
+  });
+}
+
+/* --- матч --- */
+var EVT = {
+  land: 'разыгрывает землю', cast: 'разыгрывает', draw: 'берёт карту', discard: 'сбрасывает', destroy: 'уничтожено',
+  sacrifice: 'приносит в жертву', exile: 'изгнано', counter: 'отменено', dies: 'погибает', mill: 'в кладбище из библиотеки',
+  'return': 'возвращает', put: 'кладёт', surveil: 'наблюдение', conjure: 'создаёт', warp: 'искривление', move: 'перемещение',
+  ability: 'способность', attack: 'атакует', block: 'блокирует', dmg: 'урон', life: 'жизнь'
+};
+var ZN = { hand: 'рука', library: 'библиотека', battlefield: 'поле', graveyard: 'кладбище', exile: 'изгнание', stack: 'стек', command: 'командная зона', revealed: 'открыто' };
+
+function who(m, s) { return s === m.mySeat ? '<span class="who">Вы</span>' : '<span class="who o">Соперник</span>'; }
+function cn(g) { return g ? '<a href="#" data-zoom="' + g + '">' + esc(nameOf(g)) + '</a>' : 'карту'; }
+function evLine(m, e) {
+  var w = e.s ? who(m, e.s) + ': ' : '';
+  switch (e.t) {
+    case 'life': return w + 'жизнь ' + e.from + ' → ' + e.to;
+    case 'dmg': return w + cn(e.g) + ' наносит ' + e.n + ' урона ' + (typeof e.to === 'string' ? (e.to === 'p' + m.mySeat ? 'вам' : 'сопернику') : cn(e.to));
+    case 'attack': return w + cn(e.g) + ' атакует' + (e.to ? (typeof e.to === 'string' ? (e.to === 'p' + m.mySeat ? ' вас' : ' соперника') : ' ' + cn(e.to)) : '');
+    case 'block': return w + cn(e.g) + ' блокирует' + (e.vs ? ' ' + cn(e.vs) : '');
+    case 'draw': return w + (e.g ? 'берёт ' + cn(e.g) : 'берёт карту');
+    case 'ability': return w + 'способность ' + (e.g ? cn(e.g) : 'скрытой карты');
+    case 'move': return w + cn(e.g) + ': ' + (ZN[e.from] || e.from || '?') + ' → ' + (ZN[e.dst] || e.dst || '?');
+    default:
+      return w + (EVT[e.t] || e.t) + ' ' + cn(e.g) + (e.by ? ' (' + cn(e.by) + ')' : '') +
+        (e.t === 'return' || e.t === 'put' ? ' → ' + (ZN[e.dst] || e.dst || '') : '');
+  }
+}
+function boardHtml(m, snap) {
+  if (!snap) return '';
+  var opp = [], me = [];
+  snap.bf.forEach(function (x) { (x.s === m.mySeat ? me : opp).push(x); });
+  function side(arr) {
+    if (!arr.length) return '<div class="muted">пусто</div>';
+    return '<div class="cards mini">' + arr.map(function (x) {
+      return tile(x.g, { tap: x.tap, pt: x.p !== undefined ? x.p + '/' + x.t : '', star: x.s !== m.mySeat });
+    }).join('') + '</div>';
+  }
+  var os = 0, ms = m.mySeat;
+  for (var k in snap.life) if (+k !== ms) os = +k;
+  function info(s) {
+    return 'жизнь ' + (snap.life[s] !== undefined ? snap.life[s] : '?') + ' · рука ' + (snap.hand[s] || 0) +
+      ' · библиотека ' + (snap.lib[s] || 0) + ' · кладбище ' + (snap.gy[s] || 0);
+  }
+  return '<div class="side">Соперник: ' + info(os) + '</div>' + side(opp) +
+    '<div class="side">Вы: ' + info(ms) + '</div>' + side(me) +
+    (snap.myHand && snap.myHand.length ? '<div class="side">Ваша рука</div><div class="cards mini">' + snap.myHand.map(function (g) { return tile(g); }).join('') + '</div>' : '');
+}
+function collectIds(m) {
+  var ids = {};
+  for (var g in m.cards) ids[g] = 1;
+  m.games.forEach(function (gm) { gm.deck.forEach(function (x) { ids[x] = 1; }); gm.side.forEach(function (x) { ids[x] = 1; }); });
+  return Object.keys(ids);
+}
+
+function viewMatch(id, gameIdx) {
+  setNav('');
+  kvGet(matchKey(id), null).then(function (m) {
+    if (!m) { $app.innerHTML = '<div class="card">Матч не найден. <a href="#/">К журналу</a></div>'; return; }
+    return needCards(collectIds(m)).then(function () { renderMatch(m, gameIdx || 0); });
+  });
+}
+function renderMatch(m, gi) {
+  var game = m.games[gi] || m.games[0];
+  var s = ML.summarize(m);
+  var h = '<h1>' + esc(RES[m.result || ''] || m.result) + ' · ' + esc(fmtName(m.eventId)) + '</h1>';
+  h += '<div class="muted">' + esc(fmtDate(m.startedAt)) + (m.oppName ? ' · соперник ' + esc(m.oppName) : '') + ' · <a href="#/">к журналу</a></div>';
+  // сводка
+  h += '<div class="card"><h3 style="margin-top:0">Сводка</h3><div class="muted">Ходов: ' + s.turns + ' · ваших земель ' + s.myLands + ', у соперника ' + s.oppLands + '</div>';
+  function topLine(arr) {
+    if (!arr.length) return '<span class="muted">нет данных</span>';
+    return arr.map(function (x) {
+      var why = [];
+      if (x.dmg) why.push('урон ' + x.dmg);
+      if (x.kills) why.push('убрал ' + x.kills);
+      if (x.counters) why.push('отменил ' + x.counters);
+      if (!why.length && x.casts) why.push('сыграна ' + x.casts);
+      return cn(x.g) + ' <span class="muted">(' + why.join(', ') + ')</span>';
+    }).join(', ');
+  }
+  h += '<div style="margin-top:6px">Решающие карты соперника: ' + topLine(s.oppTop) + '</div>';
+  h += '<div>Ваши лучшие карты: ' + topLine(s.myTop) + '</div></div>';
+  // заметка
+  h += '<div class="card"><h3 style="margin-top:0">Заметка</h3><textarea id="note" placeholder="Почему выиграл или проиграл, что поменять в колоде…">' + esc(m.note || '') + '</textarea><div id="noteSt" class="muted"></div></div>';
+  // разбор нейросетью — только по кнопке, результат хранится вместе с матчем
+  h += '<div class="card"><h3 style="margin-top:0">Разбор партии</h3>' +
+    (m.review ? '<div class="pre" id="rvOut">' + esc(m.review.text) + '</div><div class="muted">Разобрано ' + esc(fmtDate(m.review.at)) + '</div>' :
+      '<div class="muted" id="rvHint">Нейросеть разберёт матч: слабые места, ошибки, что поменять в колоде. Запускается только по кнопке, после игры.</div><div class="pre" id="rvOut"></div>') +
+    '<div class="row" style="margin-top:8px"><button id="rvBtn"' + (m.complete ? '' : ' disabled') + '>' + (m.review ? 'Разобрать заново' : 'Разобрать') + '</button>' +
+    (m.complete ? '' : '<span class="muted">доступно после окончания матча</span>') + '</div></div>';
+  // игры
+  if (m.games.length > 1) {
+    h += '<div class="tabs">' + m.games.map(function (g, i) {
+      return '<button data-game="' + i + '" class="' + (i === gi ? 'on' : '') + '">Игра ' + g.n + ' · ' + esc(RES[g.result] || '') + '</button>';
+    }).join('') + '</div>';
+  }
+  // карты соперника
+  var oppIds = Object.keys(game.opp);
+  h += '<div class="card"><h3 style="margin-top:0">Карты соперника в этой игре (' + oppIds.length + ')</h3>';
+  h += oppIds.length ? '<div class="cards">' + oppIds.map(function (g) { return tile(+g, { star: true }); }).join('') + '</div>' : '<div class="muted">Соперник не открыл ни одной карты.</div>';
+  h += '</div>';
+  // ходы
+  h += '<div class="card"><h3 style="margin-top:0">Ход игры' + (game.onPlay ? ' · ' + (game.onPlay === m.mySeat ? 'вы начинали' : 'начинал соперник') : '') + '</h3>';
+  game.turns.forEach(function (t, i) {
+    var title = t.n ? 'Ход ' + t.n + ' · ' + (t.active === m.mySeat ? 'ваш' : 'соперника') : 'До первого хода';
+    h += '<details class="turn" data-turn="' + i + '"><summary>' + title + ' <span class="muted">(' + t.ev.length + ')</span></summary><div class="tb"></div></details>';
+  });
+  if (game.end) h += '<details class="turn" data-end="1"><summary>Конец игры</summary><div class="tb"></div></details>';
+  h += '</div>';
+  // колода
+  if (game.deck.length) {
+    h += '<div class="card"><h3 style="margin-top:0">Ваша колода в этой игре</h3><div class="row"><button class="gray small" id="deckSave">Сохранить в «Колоды»</button></div>' +
+      '<div class="pre" style="margin-top:6px">' + esc(deckText(game.deck, game.side, true)) + '</div></div>';
+  }
+  h += '<div class="row"><button class="red small" id="delMatch">Удалить матч из журнала</button></div>';
+  $app.innerHTML = h;
+
+  // ленивая отрисовка: ход рисуется только при раскрытии
+  var dets = $app.querySelectorAll('details.turn');
+  for (var i = 0; i < dets.length; i++) {
+    dets[i].addEventListener('toggle', function () {
+      var d = this;
+      if (!d.open || d._done) return;
+      d._done = 1;
+      var body = d.querySelector('.tb');
+      if (d.getAttribute('data-end')) { body.innerHTML = boardHtml(m, game.end); return; }
+      var t = game.turns[+d.getAttribute('data-turn')];
+      var next = game.turns[+d.getAttribute('data-turn') + 1];
+      body.innerHTML = (t.snap ? '<div class="muted">Поле в начале хода</div>' + boardHtml(m, t.snap) : '') +
+        '<div style="margin-top:8px">' + (t.ev.length ? t.ev.map(function (e) { return '<div class="ev">' + evLine(m, e) + '</div>'; }).join('') : '<div class="muted">событий нет</div>') + '</div>' +
+        (!next && game.end ? '' : '');
+    });
+  }
+  var tabs = $app.querySelectorAll('[data-game]');
+  for (var j = 0; j < tabs.length; j++) tabs[j].onclick = function () { renderMatch(m, +this.getAttribute('data-game')); };
+  var note = document.getElementById('note');
+  var tmr = null;
+  note.oninput = function () {
+    clearTimeout(tmr);
+    tmr = setTimeout(function () {
+      m.note = note.value;
+      kvPut(matchKey(m.id), m).then(function () { document.getElementById('noteSt').textContent = 'сохранено'; });
+    }, 700);
+  };
+  var rb = document.getElementById('rvBtn');
+  if (rb) {
+    api('caps').then(function (c) {
+      if (!c.llm) {
+        rb.disabled = true;
+        var hint = document.getElementById('rvHint');
+        if (hint) hint.textContent = 'Нейросеть не настроена: ключ задаётся в лаунчере в разделе перевода нейросетью.';
+      }
+    }).catch(function () {});
+    rb.onclick = function () {
+      if (m.review && !confirm('Разбор уже есть. Запросить новый? Это ещё один запрос к нейросети.')) return;
+      rb.disabled = true;
+      var out = document.getElementById('rvOut');
+      out.textContent = 'разбираю…';
+      post('llm', null, { system: REVIEW_SYS, user: reviewContext(m) }).then(function (r) {
+        rb.disabled = false;
+        if (!r || !r.ok) { out.textContent = 'ошибка: ' + ((r && (r.error || r.message)) || 'нет ответа'); return; }
+        m.review = { text: r.text, at: Date.now() };
+        out.textContent = r.text;
+        rb.textContent = 'Разобрать заново';
+        return kvPut(matchKey(m.id), m);
+      }).catch(function (e) { rb.disabled = false; out.textContent = 'ошибка: ' + e.message; });
+    };
+  }
+  var ds = document.getElementById('deckSave');
+  if (ds) ds.onclick = function () {
+    kvGet('decks', []).then(function (decks) {
+      decks.unshift({ name: (fmtName(m.eventId) || 'Колода') + ' ' + fmtDate(m.startedAt), text: deckText(game.deck, game.side, false), at: Date.now() });
+      return kvPut('decks', decks.slice(0, 200));
+    }).then(function () { ds.textContent = 'Сохранено'; ds.disabled = true; });
+  };
+  document.getElementById('delMatch').onclick = function () {
+    if (!confirm('Удалить этот матч из журнала?')) return;
+    kvGet('index', []).then(function (idx) {
+      return Promise.all([kvPut('index', idx.filter(function (x) { return x.id !== m.id; })), kvDel(matchKey(m.id))]);
+    }).then(function () { location.hash = '#/'; });
+  };
+}
+var REVIEW_SYS = 'Ты тренер по Magic: The Gathering Arena. Тебе дают запись уже сыгранного матча: только то, что игрок видел ' +
+  '(скрытые карты соперника неизвестны). Отвечай по-русски, кратко, списками, разделы: «Слабые места», «Ошибки по ходам» ' +
+  '(номер хода и что лучше было сделать), «Что поменять в колоде» (убрать → добавить, с причиной), «Итог». ' +
+  'Не выдумывай карты и события, которых нет в записи. Если данных мало — так и скажи.';
+function plain(m, e) {
+  var d = document.createElement('div');
+  d.innerHTML = evLine(m, e);
+  return d.textContent;
+}
+/** Экономный контекст для разбора: колода списком, ход за ходом короткими строками, без картинок и лишних полей. */
+function reviewContext(m) {
+  var out = ['Формат: ' + (fmtName(m.eventId) || '?') + '. Итог матча: ' + (RES[m.result || ''] || m.result || '?') + '.'];
+  m.games.forEach(function (g) {
+    out.push('', '== Игра ' + g.n + ': ' + (RES[g.result] || '?') + (g.onPlay ? (g.onPlay === m.mySeat ? ', вы начинали' : ', начинал соперник') : '') +
+      (g.mull ? ', муллиганов у вас ' + (g.mull[m.mySeat] || 0) : ''));
+    if (g.n === 1 && g.deck.length) out.push('Колода:\n' + deckText(g.deck, g.side, false));
+    var opp = Object.keys(g.opp).map(function (x) { return (cardInfo[x] || {}).en || '#' + x; });
+    if (opp.length) out.push('Карты соперника: ' + opp.join(', '));
+    g.turns.forEach(function (t) {
+      if (!t.n) return;
+      var life = t.snap ? Object.keys(t.snap.life).map(function (k) { return (+k === m.mySeat ? 'вы ' : 'соп ') + t.snap.life[k]; }).join(', ') : '';
+      var ev = t.ev.filter(function (e) { return e.t !== 'life' && e.t !== 'draw'; }).slice(0, 25).map(function (e) { return plain(m, e); });
+      out.push('Ход ' + t.n + ' (' + (t.active === m.mySeat ? 'ваш' : 'соперника') + (life ? '; жизнь: ' + life : '') + '): ' + ev.join('; '));
+    });
+  });
+  var txt = out.join('\n');
+  return txt.length > 30000 ? txt.slice(0, 30000) + '\n…(запись обрезана)' : txt;
+}
+/** Список колоды: grpId → «N Название» (английские названия — для импорта в Арену). */
+function deckText(deck, side, ru) {
+  function block(arr) {
+    var cnt = {}, order = [];
+    arr.forEach(function (g) { if (!cnt[g]) { cnt[g] = 0; order.push(g); } cnt[g]++; });
+    return order.map(function (g) {
+      var c = cardInfo[g] || {};
+      var nm = ru ? (c.ru || c.en || '#' + g) : (c.en || '#' + g);
+      return cnt[g] + ' ' + nm + (!ru && c.set ? ' (' + c.set + ')' + (c.num ? ' ' + c.num : '') : '');
+    }).join('\n');
+  }
+  var t = (ru ? 'Колода\n' : 'Deck\n') + block(deck);
+  if (side && side.length) t += '\n\n' + (ru ? 'Сайдборд\n' : 'Sideboard\n') + block(side);
+  return t;
+}
+
+/* --- закладки --- */
+var filt = { text: '', colors: {}, type: '' };
+var TYPES = [['', 'любой тип'], ['creature', 'существо'], ['instant', 'мгновенное'], ['sorcery', 'волшебство'], ['enchantment', 'чары'],
+  ['artifact', 'артефакт'], ['planeswalker', 'мироходец'], ['land', 'земля'], ['battle', 'битва']];
+function viewBookmarks() {
+  setNav('b');
+  var ids = Object.keys(bookmarks);
+  var h = '<h1>Закладки</h1><div class="card"><input type="search" id="bq" placeholder="Поиск: название или текст правил, по-русски или по-английски" value="' + esc(filt.text) + '">' +
+    '<div class="row" style="margin-top:8px">' + 'WUBRGC'.split('').map(function (c) {
+      return '<span class="chip p' + c + (filt.colors[c] ? ' on' : '') + '" data-col="' + c + '">' + ({ W: 'Белый', U: 'Синий', B: 'Чёрный', R: 'Красный', G: 'Зелёный', C: 'Бесцветный' })[c] + '</span>';
+    }).join('') + '</div><select id="bt" style="margin-top:8px">' + TYPES.map(function (t) {
+      return '<option value="' + t[0] + '"' + (filt.type === t[0] ? ' selected' : '') + '>' + t[1] + '</option>';
+    }).join('') + '</select></div><div id="bl" class="card"><div class="muted">…</div></div>';
+  $app.innerHTML = h;
+  var bq = document.getElementById('bq');
+  var tm = null;
+  bq.oninput = function () { clearTimeout(tm); tm = setTimeout(function () { filt.text = bq.value; renderBookmarks(); }, 200); };
+  document.getElementById('bt').onchange = function () { filt.type = this.value; renderBookmarks(); };
+  var chips = $app.querySelectorAll('[data-col]');
+  for (var i = 0; i < chips.length; i++) chips[i].onclick = function () {
+    var c = this.getAttribute('data-col');
+    filt.colors[c] = !filt.colors[c];
+    this.classList.toggle('on', filt.colors[c]);
+    renderBookmarks();
+  };
+  needCards(ids).then(renderBookmarks);
+}
+function cardColors(g) {
+  var b = bookmarks[g] || {};
+  var c = cardInfo[g] || {};
+  return (c.colors || b.c || '');
+}
+function cardTypes(g) {
+  var c = cardInfo[g] || {};
+  var b = bookmarks[g] || {};
+  if (b.ty && b.ty.length) return b.ty;
+  var t = (c.type || '').toLowerCase(), out = [];
+  [['creature', 'creature'], ['instant', 'instant'], ['sorcery', 'sorcery'], ['enchantment', 'enchantment'], ['artifact', 'artifact'], ['planeswalker', 'planeswalker'], ['land', 'land'], ['battle', 'battle']]
+    .forEach(function (p) { if (t.indexOf(p[0]) >= 0) out.push(p[1]); });
+  return out;
+}
+function renderBookmarks() {
+  var el = document.getElementById('bl');
+  if (!el) return;
+  var needle = filt.text.trim().toLowerCase();
+  var want = Object.keys(filt.colors).filter(function (k) { return filt.colors[k]; });
+  var ids = Object.keys(bookmarks).sort(function (a, b) { return (bookmarks[b].at || 0) - (bookmarks[a].at || 0); });
+  var shown = ids.filter(function (g) {
+    var c = cardInfo[g] || {};
+    if (needle) {
+      var hay = [c.ru, c.en, c.typeRu, c.type].concat((c.text || []).map(function (x) { return x.join(' '); })).concat([bookmarks[g].note]).join(' ').toLowerCase();
+      if (hay.indexOf(needle) < 0) return false;
+    }
+    if (want.length) {
+      var col = cardColors(g);
+      var ok = want.some(function (w) { return w === 'C' ? !col : col.indexOf(w) >= 0; });
+      if (!ok) return false;
+    }
+    if (filt.type && cardTypes(g).indexOf(filt.type) < 0) return false;
+    return true;
+  });
+  if (!ids.length) { el.innerHTML = '<div class="muted">Закладок пока нет. Отмечайте карты соперника звёздочкой в журнале или в кнопке поверх игры.</div>'; return; }
+  el.innerHTML = '<div class="muted" style="margin-bottom:8px">Показано ' + shown.length + ' из ' + ids.length + '</div><div class="cards">' +
+    shown.map(function (g) { return tile(+g, { star: true }); }).join('') + '</div>';
+}
+
+/* --- увеличенная карта --- */
+function zoom(g) {
+  needCards([g]).then(function () {
+    var c = cardInfo[g] || {};
+    var d = document.createElement('div');
+    d.className = 'zoom';
+    var text = (c.text || []).map(function (x) { return '<div style="margin:6px 0">' + esc(x[1] || x[0]) + (x[1] ? '<div class="muted">' + esc(x[0]) + '</div>' : '') + '</div>'; }).join('');
+    d.innerHTML = '<div class="box"><img src="' + esc(imgUrl(g, 'n')) + '" alt="" onerror="this.remove()">' +
+      '<h3>' + esc(c.ru || c.en || '#' + g) + (c.ru && c.en ? ' <span class="muted">' + esc(c.en) + '</span>' : '') + '</h3>' +
+      '<div class="muted">' + esc(c.typeRu || c.type || '') + (c.mana ? ' · ' + esc(c.mana) : '') + '</div>' + text +
+      '<div class="row" style="margin-top:10px"><button class="' + (bookmarks[g] ? 'gray' : '') + '" data-star="' + g + '">' + (bookmarks[g] ? '★ В закладках' : '☆ В закладки') + '</button>' +
+      '<button class="gray" data-close="1">Закрыть</button></div>' +
+      '<div class="muted" style="margin-top:8px">Изображение карты: Scryfall. © Wizards of the Coast.</div></div>';
+    d.onclick = function (e) {
+      if (e.target === d || e.target.getAttribute('data-close')) d.remove();
+      var s = e.target.getAttribute('data-star');
+      if (s) toggleBookmark(s, {}).then(function () { e.target.textContent = bookmarks[s] ? '★ В закладках' : '☆ В закладки'; });
+    };
+    document.body.appendChild(d);
+  });
+}
+
+/* --- колоды --- */
+var namesMap = null, namesRev = null;
+function loadNames() {
+  if (namesMap) return Promise.resolve();
+  return api('names').then(function (r) {
+    namesMap = r.names || {};
+    namesRev = {};
+    for (var en in namesMap) namesRev[String(namesMap[en]).toLowerCase()] = en;
+  });
+}
+function toRu(n) { return (namesMap && namesMap[n]) || n; }
+function toEn(n) {
+  if (namesMap && namesMap[n] !== undefined) return n;
+  return (namesRev && namesRev[n.toLowerCase()]) || n;
+}
+function viewDecks() {
+  setNav('d');
+  var h = '<h1>Колоды</h1><div class="card"><div class="muted">Вставьте список из Арены («Экспорт» колоды) или список с русскими названиями.</div>' +
+    '<textarea id="dk" style="min-height:160px" placeholder="Deck&#10;4 Lightning Bolt (STA) 42"></textarea>' +
+    '<div class="row" style="margin-top:8px"><button id="toRu">На русском</button><button id="toEn" class="gray">Для импорта в Арену</button>' +
+    '<button id="dkSave" class="gray">Сохранить</button><button id="dkShow" class="gray">Показать карты</button></div>' +
+    '<div id="dkOut" class="pre" style="margin-top:8px"></div><div id="dkCards" class="cards" style="margin-top:8px"></div></div>' +
+    '<div class="card" id="llmCard"><h3 style="margin-top:0">Помощник по колоде</h3><div class="muted" id="llmHint">Работает только вне матча: разбор колоды, без подсказок во время игры. ' +
+    'Использует нейросеть из настроек лаунчера (раздел «Нейросеть»).</div>' +
+    '<div class="row" style="margin-top:8px"><button data-llm="improve">Улучшить колоду</button><button class="gray" data-llm="mech">Проверить механики</button>' +
+    '<button class="gray" data-llm="build">Собрать колоду из набора</button></div>' +
+    '<div class="row" style="margin-top:6px"><input type="text" id="setCode" class="grow" placeholder="Код набора для сборки, например FDN (пусто — из закладок)"></div>' +
+    '<div id="llmOut" class="pre" style="margin-top:8px"></div></div>' +
+    '<h2>Сохранённые колоды</h2><div id="dkList" class="card list"></div>';
+  $app.innerHTML = h;
+  var ta = document.getElementById('dk'), out = document.getElementById('dkOut');
+  function items() { return ML.parseDeck(ta.value); }
+  document.getElementById('toRu').onclick = function () {
+    loadNames().then(function () { out.textContent = ML.formatDeck(items(), toRu, false); }).catch(function (e) { out.textContent = 'нет базы карт: ' + e.message; });
+  };
+  document.getElementById('toEn').onclick = function () {
+    loadNames().then(function () {
+      var it = items();
+      var miss = it.filter(function (x) { return namesMap[toEn(x.name)] === undefined && !namesMap.hasOwnProperty(toEn(x.name)); });
+      out.textContent = ML.formatDeck(it, toEn, true) + (miss.length ? '\n\nНе узнал: ' + miss.map(function (x) { return x.name; }).join(', ') : '');
+    }).catch(function (e) { out.textContent = 'нет базы карт: ' + e.message; });
+  };
+  document.getElementById('dkShow').onclick = function () {
+    loadNames().then(function () {
+      var names = items().map(function (x) { return toEn(x.name); });
+      return api('lookup', { names: names.slice(0, 120).join('|') });
+    }).then(function (r) {
+      var ids = (r.ids || []).filter(Boolean);
+      return needCards(ids).then(function () {
+        document.getElementById('dkCards').innerHTML = ids.map(function (g) { return tile(g); }).join('');
+      });
+    }).catch(function (e) { out.textContent = e.message; });
+  };
+  document.getElementById('dkSave').onclick = function () {
+    var name = prompt('Название колоды', 'Колода');
+    if (name === null) return;
+    kvGet('decks', []).then(function (decks) {
+      decks.unshift({ name: name, text: ta.value, at: Date.now() });
+      return kvPut('decks', decks.slice(0, 200));
+    }).then(renderDecks);
+  };
+  var bs = $app.querySelectorAll('[data-llm]');
+  for (var i = 0; i < bs.length; i++) bs[i].onclick = function () { askLlm(this.getAttribute('data-llm'), ta.value); };
+  api('caps').then(function (c) {
+    if (!c.llm) {
+      document.getElementById('llmHint').innerHTML = 'Нейросеть не настроена: укажите ключ в лаунчере, раздел «Нейросеть». Без ключа помощник выключен.';
+      for (var i = 0; i < bs.length; i++) bs[i].disabled = true;
+    }
+  }).catch(function () {});
+  renderDecks();
+}
+function renderDecks() {
+  kvGet('decks', []).then(function (decks) {
+    var el = document.getElementById('dkList');
+    if (!el) return;
+    if (!decks.length) { el.innerHTML = '<div class="muted">Пусто. Колоду можно сохранить отсюда или со страницы матча.</div>'; return; }
+    el.innerHTML = decks.map(function (d, i) {
+      return '<div class="it"><span class="grow" data-dk="' + i + '">' + esc(d.name) + '<br><span class="muted">' + esc(fmtDate(d.at)) + '</span></span>' +
+        '<button class="red small" data-dkdel="' + i + '">Удалить</button></div>';
+    }).join('');
+    el.onclick = function (e) {
+      var t = e.target.closest('[data-dk],[data-dkdel]');
+      if (!t) return;
+      if (t.hasAttribute('data-dkdel')) {
+        decks.splice(+t.getAttribute('data-dkdel'), 1);
+        kvPut('decks', decks).then(renderDecks);
+      } else {
+        document.getElementById('dk').value = decks[+t.getAttribute('data-dk')].text;
+        window.scrollTo(0, 0);
+      }
+    };
+  });
+}
+/** Компактный контекст: только строки «N Название — тип — стоимость», без всего словаря. */
+function compactList(ids, counts) {
+  return ids.map(function (g) {
+    var c = cardInfo[g] || {};
+    return (counts ? counts[g] + ' ' : '') + (c.en || '#' + g) + (c.ru ? ' / ' + c.ru : '') + ' — ' + (c.type || '') + (c.mana ? ' — ' + c.mana : '');
+  }).join('\n');
+}
+function askLlm(kind, deck) {
+  var out = document.getElementById('llmOut');
+  out.textContent = 'думаю…';
+  var setCode = (document.getElementById('setCode').value || '').trim().toUpperCase();
+  var prep;
+  if (kind === 'build') {
+    prep = setCode
+      ? api('setcards', { code: setCode }).then(function (r) {
+          var arr = r.cards || [];
+          if (!arr.length) throw new Error('в базе игры нет карт набора ' + setCode);
+          return arr.map(function (c) { return c.en + (c.ru ? ' / ' + c.ru : '') + ' — ' + c.type + (c.mana ? ' — ' + c.mana : ''); }).join('\n');
+        })
+      : needCards(Object.keys(bookmarks)).then(function () { return compactList(Object.keys(bookmarks)); });
+  } else {
+    prep = loadNames().then(function () {
+      var it = ML.parseDeck(deck);
+      if (!it.length) throw new Error('вставьте список колоды');
+      return it.map(function (x) { return x.n + ' ' + toEn(x.name) + (x.section !== 'Deck' ? ' [' + x.section + ']' : ''); }).join('\n');
+    });
+  }
+  var sys = 'Ты опытный игрок в Magic: The Gathering Arena. Отвечай по-русски, кратко и по делу, списками. ' +
+    'Названия карт пиши по-английски и в скобках по-русски, если перевод дан. Не выдумывай карты: предлагай только реальные карты, ' +
+    'а при сборке из списка — только карты из списка.';
+  var task = {
+    improve: 'Оцени колоду: кривая маны, баланс земель, слабые карты. Предложи до 8 конкретных замен (убрать → добавить) с причиной.',
+    mech: 'Проверь механики колоды: какие связки и синергии работают, какие карты мешают друг другу, есть ли ошибки в правилах взаимодействия. Коротко объясни.',
+    build: 'Собери колоду на 60 карт (или 40 для лимитед-набора) только из карт списка. Дай список в формате «N Название» с землями и кратко план игры.'
+  }[kind];
+  prep.then(function (list) {
+    return post('llm', null, { system: sys, user: task + '\n\nСписок:\n' + list.slice(0, 24000) });
+  }).then(function (r) {
+    out.textContent = r && r.ok ? r.text : 'ошибка: ' + ((r && (r.error || r.message)) || 'нет ответа');
+  }).catch(function (e) { out.textContent = 'ошибка: ' + e.message; });
+}
+
+/* --- источники и настройки --- */
+function viewSources() {
+  setNav('s');
+  $app.innerHTML = '<h1>Источники лога</h1><div class="card" id="caps"><div class="muted">…</div></div><div class="card" id="srcs"><div class="muted">…</div></div>' +
+    '<div class="card"><h3 style="margin-top:0">Перенос журнала</h3><div class="muted">Журнал, закладки и колоды одним файлом — например, чтобы открыть партии с ПК на телефоне.</div>' +
+    '<div class="row" style="margin-top:8px"><button id="expJ">Выгрузить журнал</button><label class="btn gray" style="display:inline-block;padding:9px 14px">Загрузить журнал<input type="file" id="impJ" accept=".json,application/json" hidden></label></div><div id="jSt" class="muted"></div></div>';
+  loadSettings().then(function () { return api('caps'); }).then(function (c) {
+    var h = '<h3 style="margin-top:0">Как включить</h3><div>1. В игре: Options → Account → <b>Detailed Logs (Plugin Support)</b>, затем перезапустите игру.</div>';
+    if (c.platform === 'android') {
+      h += '<div>2. На Android игра пишет лог в системный журнал. Модуль KernelSU сохраняет его, только пока включено ниже, и только пока идёт игра.</div>';
+      h += '<div class="row" style="margin-top:8px"><button id="cap" class="' + (c.capture ? 'gray' : '') + '">' + (c.capture ? 'Выключить запись лога' : 'Включить запись лога') + '</button>' +
+        '<button id="bub" class="' + (c.bubble ? 'gray' : '') + '">' + (c.bubble ? 'Выключить кнопку поверх игры' : 'Включить кнопку поверх игры') + '</button></div>';
+      if (c.capture && c.moduleCapture === false) h += '<div class="warn" style="margin-top:6px">Установленный модуль KernelSU не умеет записывать лог. Соберите модуль на главной странице лаунчера, установите его в KernelSU и перезагрузите телефон.</div>';
+      if (c.bubble && !c.overlayPermission) h += '<div class="warn" style="margin-top:6px">Разрешите приложению «Поверх других окон»: <a href="#" id="perm">открыть настройку</a>.</div>';
+      if (c.bubble) h += '<div class="muted" style="margin-top:6px">Кнопка видна, пока запущена игра. Её можно перетащить, она прилипает к краю экрана. Нажатие показывает карты соперника в текущем матче, нажатие мимо панели закрывает её.</div>';
+      if (c.cardDb === false) h += '<div class="muted" style="margin-top:6px">Названия и тексты карт появятся, когда модуль скопирует базу карт игры (запрос уже отправлен).</div>';
+    } else {
+      h += '<div>2. Журнал читает Player.log игры. Окно поверх игры: кнопка ниже' + (c.hotkey ? ' или клавиша <b>' + esc(c.hotkey) + '</b>' : '') + '.</div>';
+      if (c.overlay) h += '<div class="row" style="margin-top:8px"><button id="ovl">Окно поверх игры</button></div>';
+    }
+    h += '<div class="row" style="margin-top:10px"><span>Хранить последних матчей:</span><input type="text" id="keepN" inputmode="numeric" style="width:90px" value="' + keepCount() + '"><button class="gray small" id="keepSave">Сохранить</button></div>' +
+      '<div class="muted">Старые матчи удаляются автоматически вместе с заметками и разбором. Закладки остаются.</div>';
+    h += '<div class="muted" style="margin-top:8px">Кэш картинок: ' + (c.imgCacheMB || 0) + ' МБ из ' + (c.imgCacheMaxMB || 0) + ' МБ. <a href="#" id="imgClr">очистить</a></div>';
+    document.getElementById('caps').innerHTML = h;
+    var b = document.getElementById('cap');
+    if (b) b.onclick = function () { post('capture', { on: c.capture ? 0 : 1 }).then(viewSources); };
+    var bb = document.getElementById('bub');
+    if (bb) bb.onclick = function () { post('bubble', { on: c.bubble ? 0 : 1 }).then(viewSources); };
+    var pm = document.getElementById('perm');
+    if (pm) pm.onclick = function (e) { e.preventDefault(); post('overlay-permission'); };
+    var ov = document.getElementById('ovl');
+    if (ov) ov.onclick = function () { post('overlay'); };
+    document.getElementById('keepSave').onclick = function () {
+      var n = parseInt(document.getElementById('keepN').value, 10);
+      if (!(n >= 10 && n <= 5000)) { alert('Число от 10 до 5000'); return; }
+      settings.keep = n;
+      kvPut('settings', settings).then(function () { return kvPut('src-state', kvCache['src-state'] || {}); }).then(function () { return ingest(); }).then(function () { alert('Сохранено'); });
+    };
+    document.getElementById('imgClr').onclick = function (e) { e.preventDefault(); post('img-clear').then(viewSources); };
+  });
+  api('sources').then(function (r) {
+    var s = r.sources || [];
+    var h = '<h3 style="margin-top:0">Найденные файлы</h3>';
+    if (!s.length) h += '<div class="muted">' + esc(r.note || 'Лог игры не найден.') + '</div>';
+    h += s.map(function (x) {
+      return '<div>' + esc(x.name) + ' <span class="muted">' + (x.size / 1048576).toFixed(1) + ' МБ · ' + esc(fmtDate(x.mtime)) + (x.hasMatch === false ? ' · событий матча нет' : '') + '</span></div>';
+    }).join('');
+    if (r.note && s.length) h += '<div class="muted" style="margin-top:6px">' + esc(r.note) + '</div>';
+    h += '<div class="row" style="margin-top:8px"><button class="gray small" id="reread">Перечитать всё заново</button></div>';
+    document.getElementById('srcs').innerHTML = h;
+    document.getElementById('reread').onclick = function () {
+      kvPut('src-state', {}).then(function () { location.hash = '#/'; });
+    };
+  });
+  document.getElementById('expJ').onclick = function () {
+    var st = document.getElementById('jSt');
+    st.textContent = 'собираю…';
+    Promise.all([kvGet('index', []), kvGet('bookmarks', {}), kvGet('decks', [])]).then(function (r) {
+      return Promise.all(r[0].map(function (x) { return kvGet(matchKey(x.id), null); })).then(function (ms) {
+        var blob = new Blob([JSON.stringify({ v: 1, index: r[0], bookmarks: r[1], decks: r[2], matches: ms.filter(Boolean) })], { type: 'application/json' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'mtga-ru-journal.json';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        st.textContent = 'готово: матчей ' + ms.length;
+      });
+    });
+  };
+  document.getElementById('impJ').onchange = function () {
+    var f = this.files[0], st = document.getElementById('jSt');
+    if (!f) return;
+    var rd = new FileReader();
+    rd.onload = function () {
+      var d;
+      try { d = JSON.parse(rd.result); } catch (e) { st.textContent = 'файл не читается'; return; }
+      Promise.all([kvGet('index', []), kvGet('bookmarks', {}), kvGet('decks', [])]).then(function (r) {
+        var idx = r[0], byId = {};
+        idx.forEach(function (x) { byId[x.id] = x; });
+        (d.matches || []).forEach(function (m) { if (m && m.id && !byId[m.id]) { byId[m.id] = indexRow(m); kvPut(matchKey(m.id), m); } });
+        var arr = Object.keys(byId).map(function (k) { return byId[k]; }).sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+        var bm = r[1];
+        for (var k in (d.bookmarks || {})) if (!bm[k]) bm[k] = d.bookmarks[k];
+        bookmarks = bm;
+        var decks = (d.decks || []).concat(r[2]).slice(0, 200);
+        return Promise.all([kvPut('index', arr), kvPut('bookmarks', bm), kvPut('decks', decks)]).then(function () {
+          st.textContent = 'загружено: матчей ' + (d.matches || []).length;
+        });
+      });
+    };
+    rd.readAsText(f);
+  };
+}
+
+/* --- живой режим: кнопка поверх игры --- */
+var liveTimer = null;
+function viewLive() {
+  // в панели поверх игры на Android есть мост MtgaRuPanel: крупная кнопка «закрыть»
+  var panel = window.MtgaRuPanel;
+  $app.innerHTML = '<div class="row" style="justify-content:space-between"><b>Карты соперника</b><span id="lst2" class="muted"></span>' +
+    (panel ? '<button class="gray" id="lvClose" style="min-width:48px;min-height:44px" aria-label="Закрыть">✕</button>' : '') +
+    '</div><div id="lv" style="margin-top:6px"><div class="muted">читаю лог…</div></div>';
+  if (panel) document.getElementById('lvClose').onclick = function () { panel.close(); };
+  tickLive();
+}
+function tickLive() {
+  clearTimeout(liveTimer);
+  if (document.visibilityState === 'hidden') return;   // скрыто — не тратим ресурсы
+  ingest().then(function () { return kvGet('index', []); }).then(function (idx) {
+    var cur = idx[0];
+    var el = document.getElementById('lv');
+    if (!cur) { el.innerHTML = '<div class="muted">Матчей пока нет. Проверьте, что в игре включены Detailed Logs.</div>'; return; }
+    kvCache[matchKey(cur.id)] = undefined;
+    return kvGet(matchKey(cur.id), null).then(function (m) {
+      if (!m) return;
+      var g = m.games[m.games.length - 1];
+      var ids = Object.keys(g.opp);
+      return needCards(ids).then(function () {
+        document.getElementById('lst2').textContent = (m.complete ? 'матч закончен' : 'игра ' + g.n) + ' · ' + fmtName(m.eventId);
+        el.innerHTML = ids.length ? '<div class="cards">' + ids.reverse().map(function (x) { return tile(+x, { star: true }); }).join('') + '</div>' :
+          '<div class="muted">Соперник ещё не открыл ни одной карты.</div>';
+      });
+    });
+  }).catch(function (e) {
+    var el = document.getElementById('lv');
+    if (el) el.innerHTML = '<div class="bad">' + esc(e.message) + '</div>';
+  }).then(function () {
+    liveTimer = setTimeout(tickLive, 4000);
+  });
+}
+document.addEventListener('visibilitychange', function () { if (LIVE && document.visibilityState === 'visible') tickLive(); });
+
+/* ------------------------------------------------------------------ роутер */
+
+document.addEventListener('click', function (e) {
+  var t = e.target;
+  var star = t.closest && t.closest('[data-star]');
+  if (star && star.classList.contains('star')) {
+    e.preventDefault();
+    e.stopPropagation();
+    var g = +star.getAttribute('data-star');
+    toggleBookmark(g, {});
+    return;
+  }
+  var z = t.closest && t.closest('[data-zoom]');
+  if (z) { e.preventDefault(); zoom(+z.getAttribute('data-zoom')); return; }
+  var cc = t.closest && t.closest('.cc');
+  if (cc && !LIVE) { zoom(+cc.getAttribute('data-g')); return; }
+  if (cc && LIVE) { zoom(+cc.getAttribute('data-g')); return; }
+  var it = t.closest && t.closest('[data-m]');
+  if (it) location.hash = '#/m/' + encodeURIComponent(it.getAttribute('data-m'));
+});
+
+function route() {
+  var h = location.hash.replace(/^#\/?/, '');
+  window.scrollTo(0, 0);
+  if (LIVE) return viewLive();
+  clearTimeout(liveTimer);
+  if (h.indexOf('m/') === 0) return viewMatch(decodeURIComponent(h.slice(2)));
+  if (h === 'b') return viewBookmarks();
+  if (h === 'd') return viewDecks();
+  if (h === 's') return viewSources();
+  return viewList();
+}
+window.addEventListener('hashchange', route);
+loadBookmarks().then(route);
+})();
+</script>
+</body>
+</html>

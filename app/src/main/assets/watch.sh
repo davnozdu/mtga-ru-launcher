@@ -12,6 +12,9 @@
 #   module-caps     что умеет этот модуль (приложение по нему выбирает способ обновления)
 #   module.log      лог модуля
 #   module-status   состояние
+#   journal-on      флаг из лаунчера: записывать лог игры для журнала партий
+#   gamelog/        сюда пишется лог игры (только тег Unity процесса игры, пока флаг есть)
+#   game-running    pid игры, пока она запущена (по нему лаунчер показывает кнопку поверх игры)
 #
 # Никакого опроса: watcher блокируется на logcat (событие старта процесса)
 # и на inotifyd (появление файла-запроса).
@@ -36,6 +39,9 @@ STATUS=$APPDIR/module-status
 LOCK=$DIR/watch.lock
 ORPHAN_GROUP=""
 LOG_MAX=262144          # лог модуля не растёт бесконечно: держим ~256 КБ
+GLOG=$APPDIR/gamelog
+GLOG_KEEP=8             # журнал: последних записей лога игры
+GLOG_MAX=314572800      # одна запись не больше 300 МБ
 
 log() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"
@@ -124,11 +130,13 @@ native_on() {
 
 log "watcher start (pid $$)"
 echo "watching $$" > "$STATUS"
+rm -f "$APPDIR/game-running"   # после перезапуска watcher'а прежний pid недействителен
+rm -rf "$DIR"/cap-* "$DIR"/mon-*   # их циклы погибли вместе с прошлым watcher'ом
 if native_on; then
-  echo "update native" > "$APPDIR/module-caps"
+  echo "update native journal" > "$APPDIR/module-caps"
   log "нативный агент (Zygisk) доступен — перевод подключается при старте игры без Frida"
 else
-  echo "update" > "$APPDIR/module-caps"
+  echo "update journal" > "$APPDIR/module-caps"
 fi
 
 collect() {
@@ -194,6 +202,7 @@ install_update
       case "$ev:$file" in
         *[wny]*:db-request) collect ;;
         *[wny]*:update-request) install_update ;;
+        *[wny]*:journal-on) capture_running ;;
       esac
     done
     collect
@@ -202,6 +211,62 @@ install_update
   done
 ) &
 INOTIFY_PID=$!
+
+# Журнал партий. Без читерства: пишется только то, что сама игра выводит в системный журнал
+# под тегом Unity (Detailed Logs) — то же, что игра пишет в Player.log на ПК. В память и сеть
+# игры ничего не лезет. Запись идёт, только пока есть флаг journal-on и жив процесс игры.
+capture_start() {
+  pid=$1
+  [ -f "$APPDIR/journal-on" ] || return 0
+  mkdir "$DIR/cap-$pid" 2>/dev/null || return 0      # одна запись на pid
+  mkdir -p "$GLOG"
+  # старые записи — прочь, держим последние GLOG_KEEP
+  ls -t "$GLOG"/logcat-*.log 2>/dev/null | tail -n +"$GLOG_KEEP" | while read -r old; do rm -f "$old"; done
+  out="$GLOG/logcat-$(date +%Y%m%d-%H%M%S).log"
+  : > "$out"; chmod 644 "$out" 2>/dev/null
+  log "журнал: запись лога игры pid=$pid → ${out##*/}"
+  # -v raw: только текст сообщений; без -T: с начала буфера этого процесса (игра могла стартовать раньше)
+  logcat -v raw --pid="$pid" -s Unity:V >> "$out" 2>/dev/null &
+  echo $! > "$DIR/cap-$pid/logcat"
+}
+
+capture_stop() {
+  pid=$1
+  [ -d "$DIR/cap-$pid" ] || return 0
+  lp=$(cat "$DIR/cap-$pid/logcat" 2>/dev/null)
+  [ -n "$lp" ] && kill "$lp" 2>/dev/null
+  rm -rf "$DIR/cap-$pid"
+  log "журнал: запись лога игры pid=$pid остановлена"
+}
+
+# Игра запущена: метка game-running и надзор до её завершения (проверка раз в 5 с — копейки).
+game_started() {
+  pid=$1
+  kill -0 "$pid" 2>/dev/null || return 0
+  echo "$pid" > "$APPDIR/game-running"
+  chmod 644 "$APPDIR/game-running" 2>/dev/null
+  capture_start "$pid"
+  mkdir "$DIR/mon-$pid" 2>/dev/null || return 0
+  (
+    while kill -0 "$pid" 2>/dev/null; do
+      if [ -d "$DIR/cap-$pid" ]; then
+        # флаг сняли или файл разросся — останавливаем запись
+        cur=$(ls -t "$GLOG"/logcat-*.log 2>/dev/null | head -1)
+        size=$(stat -c %s "$cur" 2>/dev/null || echo 0)
+        if [ ! -f "$APPDIR/journal-on" ] || [ "$size" -gt "$GLOG_MAX" ]; then capture_stop "$pid"; fi
+      fi
+      sleep 5
+    done
+    capture_stop "$pid"
+    [ "$(cat "$APPDIR/game-running" 2>/dev/null)" = "$pid" ] && rm -f "$APPDIR/game-running"
+    rm -rf "$DIR/mon-$pid"
+  ) &
+}
+
+# флаг journal-on появился во время игры — начинаем запись сразу
+capture_running() {
+  for pid in $(pidof "$GAME" 2>/dev/null); do capture_start "$pid"; done
+}
 
 # Подключение перевода к процессу игры. Одна инъекция на pid: атомарный
 # каталог-метка + проверка потоков Frida в процессе.
@@ -260,7 +325,7 @@ inject_pid() {
 
 # Игра могла стартовать раньше watcher'а (загрузка, перезапуск модуля) — подхватываем.
 catch_up() {
-  for pid in $(pidof "$GAME" 2>/dev/null); do inject_pid "$pid"; done
+  for pid in $(pidof "$GAME" 2>/dev/null); do game_started "$pid"; inject_pid "$pid"; done
 }
 
 catch_up
@@ -278,7 +343,7 @@ catch_up
       esac
       fields=$(echo "$line" | sed -n 's/.*: \[\(.*\)\]$/\1/p')
       pid=$(echo "$fields" | cut -d, -f2 | tr -d ' ')
-      [ -n "$pid" ] && inject_pid "$pid"
+      [ -n "$pid" ] && { game_started "$pid"; inject_pid "$pid"; }
     done
     log "logcat отвалился, перезапуск через 3 с"
     sleep 3

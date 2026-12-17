@@ -40,6 +40,7 @@ public class RuServer {
     private final Llm llm;
     private final Translate translate;
     private final Cards cards;
+    private final Journal journal;
 
     private String cachedStatus = null;
     private volatile String exportNotice = null;
@@ -85,7 +86,9 @@ public class RuServer {
     /** Экран закрыт: гасим сервер, если он ничем не занят (иначе он доработает в службе). */
     public static synchronized void release(RuServer s) {
         // занят работой или в игре показан оригинал (агент спрашивает состояние у сервера) — не гасим
-        if (s == null || s != shared || s.isBusy() || GameOpts.showOriginal(s.ctx)) return;
+        // кнопке поверх игры (журнал партий) тоже нужен живой сервер
+        if (s == null || s != shared || s.isBusy() || GameOpts.showOriginal(s.ctx)
+                || (Journal.bubbleOn(s.ctx) && BubbleService.running)) return;
         s.stop();
         shared = null;
         if (Fgs.server == s) Fgs.server = null;
@@ -108,6 +111,7 @@ public class RuServer {
         this.llm = new Llm(this.ctx);
         this.translate = new Translate(this.ctx, this.store);
         this.cards = new Cards(this.ctx, this.store);
+        this.journal = new Journal(this.ctx, this.module, this.cards, this.llm);
         byte[] rnd = new byte[16];
         new java.security.SecureRandom().nextBytes(rnd);
         StringBuilder t = new StringBuilder();
@@ -256,8 +260,11 @@ public class RuServer {
             }
             if ("GET".equals(method) && "/auth".equals(route)) {
                 if (token.equals(q.get("t"))) {
+                    // после входа — только на свои страницы журнала (панель поверх игры открывает /journal?live=1)
+                    String next = q.get("next");
+                    String loc = next != null && next.matches("/journal(\\?live=1)?") ? next : "/";
                     OutputStream out = s.getOutputStream();
-                    out.write(("HTTP/1.1 303 See Other\r\nLocation: /\r\n"
+                    out.write(("HTTP/1.1 303 See Other\r\nLocation: " + loc + "\r\n"
                             + "Set-Cookie: " + COOKIE + "=" + token + "; Path=/; HttpOnly; SameSite=Strict\r\n"
                             + "Content-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
                     out.flush();
@@ -301,6 +308,9 @@ public class RuServer {
                 return;
             }
             byte[] body = readBody(in, (int) Math.max(0, len));
+
+            // журнал партий и закладки: /journal и /api/journal/*
+            if (journal.handle(s, method, route, q, body)) return;
 
             if ("GET".equals(method) && "/".equals(route)) {
                 // первый запуск: переводов нет — сами скачиваем мастер-словарь и включаем его
@@ -622,6 +632,11 @@ public class RuServer {
         }
         b.append("</div>");
 
+        /* --- журнал партий --- */
+        b.append("<a href=/journal style='text-decoration:none'><button type=button class='big gray'>📖 Журнал партий и закладки</button></a>");
+        b.append("<div class=muted style='margin:6px 2px 0'>Партии по ходам с картинками карт, закладки карт соперника, заметки, колоды, разбор нейросетью по запросу. ")
+                .append("Только то, что видно в игре; лог пишет модуль KernelSU, если включить запись в журнале.</div>");
+
         /* --- поведение перевода в игре --- */
         boolean optMarq = GameOpts.marquee(ctx), optOrig = GameOpts.original(ctx);
         b.append("<h2>В игре</h2><div class=card>");
@@ -774,6 +789,15 @@ public class RuServer {
         b.append("<button>Загрузить</button></div></form>");
 
         /* --- перевод по ссылке и выгрузка --- */
+        b.append("<h2>Словари проекта</h2><div class=card><div class=muted style='margin-bottom:8px'>Готовые словари из GitHub Releases. ")
+                .append("Скачанный словарь становится активным; оба остаются в списке переводов, между ними можно переключаться.</div>")
+                .append("<div class=row>")
+                .append("<form method=post action=/pull style='margin:0'><input type=hidden name=url value=\"").append(esc(PackStore.DEFAULT_SYNC_URL))
+                .append("\"><button>☁ Мастер-словарь (dict-master)</button></form>")
+                .append("<form method=post action=/pull style='margin:0'><input type=hidden name=url value=\"").append(esc(PackStore.CLAUDE_SYNC_URL))
+                .append("\"><button class=gray>☁ Словарь от Claude (dict-claude)</button></form>")
+                .append("</div></div>");
+
         b.append("<h2>Перевод по ссылке</h2><form method=post action=/pull><div class=card>");
         b.append("<div class=muted style='margin-bottom:6px'>По умолчанию — мастер-словарь проекта из GitHub Releases. ")
                 .append("Подойдёт и своя ссылка на zip / txt / json (свой сервер, ПК в локальной сети).</div>");
