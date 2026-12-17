@@ -104,6 +104,11 @@ jobs:
           TAG="${GITHUB_REF#refs/tags/}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/mtga-ru-launcher.apk dist/mtga_ru_module.zip dist/version.json --clobber
+          elif [[ "$TAG" == *-* ]]; then
+            # бета (тег с дефисом, например v1.34-beta1): prerelease, автообновление её не трогает
+            gh release create "$TAG" dist/mtga-ru-launcher.apk dist/mtga_ru_module.zip dist/version.json \
+              --title "MTGA RU $TAG (бета)" \
+              --generate-notes --prerelease --latest=false
           else
             # не prerelease: автообновление берёт releases/latest
             gh release create "$TAG" dist/mtga-ru-launcher.apk dist/mtga_ru_module.zip dist/version.json \
