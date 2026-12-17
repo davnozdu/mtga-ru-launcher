@@ -1,6 +1,5 @@
 package cz.davnozdu.mtgaru;
 
-import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -39,8 +38,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 /**
- * Кнопка поверх игры: маленький полупрозрачный кружок. Его можно перетащить, он прилипает
- * к ближайшему краю и помнит место. Нажатие открывает панель с картами соперника в текущем
+ * Кнопка поверх игры: маленький приглушённый полупрозрачный кружок, наполовину спрятанный
+ * у края экрана. Никаких анимаций, звуков и всплывающих окон по своей инициативе: при касании
+ * кнопка становится чуть заметнее, её можно перетащить, она прилипает к ближайшему краю и помнит место. Нажатие открывает панель с картами соперника в текущем
  * матче (страница /journal?live=1), нажатие мимо панели её закрывает.
  *
  * Только чтение лога: игре не посылается ничего, никаких подсказок по ходу партии.
@@ -83,6 +83,9 @@ public class BubbleService extends Service {
     private long panelClosedAt = 0;
     private FileObserver observer;
     private boolean gameAware = false;
+
+    private static final float IDLE = 0.35f;      // в покое почти незаметна
+    private static final float TOUCHED = 0.8f;    // под пальцем — видна
 
     private int dp(float v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
@@ -165,18 +168,20 @@ public class BubbleService extends Service {
 
     @SuppressLint("ClickableViewAccessibility")
     private void createBubble() {
-        final int size = dp(56);
+        // 48 dp — удобная цель для пальца; цвет нейтральный серый, без ярких значков
+        final int size = dp(48);
         bubble = new TextView(this);
-        bubble.setText("🃏");
-        bubble.setTextSize(24);
+        bubble.setText("▣");
+        bubble.setTextSize(17);
+        bubble.setTextColor(Color.argb(210, 225, 225, 225));
         bubble.setGravity(Gravity.CENTER);
         bubble.setContentDescription("Карты соперника");
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(Color.argb(200, 30, 30, 30));
-        bg.setStroke(dp(2), Color.argb(220, 58, 167, 109));
+        bg.setColor(Color.argb(150, 35, 35, 35));
+        bg.setStroke(dp(1), Color.argb(70, 255, 255, 255));
         bubble.setBackground(bg);
-        bubble.setAlpha(0.6f);
+        bubble.setAlpha(IDLE);
 
         bp = new WindowManager.LayoutParams(size, size, overlayType(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
@@ -184,7 +189,7 @@ public class BubbleService extends Service {
         bp.gravity = Gravity.TOP | Gravity.START;
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
         DisplayMetrics m = screen();
-        bp.x = p.getInt("x", m.widthPixels - size);
+        bp.x = p.getInt("x", m.widthPixels - size + size / 3);
         bp.y = p.getInt("y", m.heightPixels / 3);
         clamp();
 
@@ -203,7 +208,7 @@ public class BubbleService extends Service {
                         startX = bp.x;
                         startY = bp.y;
                         drag = false;
-                        bubble.setAlpha(0.95f);
+                        bubble.setAlpha(TOUCHED);
                         return true;
                     case MotionEvent.ACTION_MOVE:
                         float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
@@ -216,12 +221,12 @@ public class BubbleService extends Service {
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
-                        bubble.setAlpha(0.6f);
+                        bubble.setAlpha(IDLE);
                         if (drag) snap();
                         else if (System.currentTimeMillis() - panelClosedAt > 400) togglePanel();
                         return true;
                     case MotionEvent.ACTION_CANCEL:
-                        bubble.setAlpha(0.6f);
+                        bubble.setAlpha(IDLE);
                         if (drag) snap();
                         return true;
                 }
@@ -239,7 +244,8 @@ public class BubbleService extends Service {
     private void clamp() {
         DisplayMetrics m = screen();
         int size = bp.width;
-        bp.x = Math.max(0, Math.min(bp.x, m.widthPixels - size));
+        // у края треть кнопки уходит за экран: меньше закрывает игру, но палец попадает легко
+        bp.x = Math.max(-size / 3, Math.min(bp.x, m.widthPixels - size + size / 3));
         bp.y = Math.max(0, Math.min(bp.y, m.heightPixels - size));
     }
 
@@ -250,20 +256,13 @@ public class BubbleService extends Service {
         }
     }
 
-    /** Прилипание к ближайшему боковому краю, место запоминается. */
+    /** Прилипание к ближайшему боковому краю (сразу, без анимации), место запоминается. */
     private void snap() {
         DisplayMetrics m = screen();
-        int target = bp.x + bp.width / 2 < m.widthPixels / 2 ? 0 : m.widthPixels - bp.width;
-        ValueAnimator a = ValueAnimator.ofInt(bp.x, target);
-        a.setDuration(180);
-        a.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-            @Override
-            public void onAnimationUpdate(ValueAnimator va) {
-                bp.x = (Integer) va.getAnimatedValue();
-                update();
-            }
-        });
-        a.start();
+        int size = bp.width;
+        int target = bp.x + size / 2 < m.widthPixels / 2 ? -size / 3 : m.widthPixels - size + size / 3;
+        bp.x = target;
+        update();
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("x", target).putInt("y", bp.y).apply();
     }
 
