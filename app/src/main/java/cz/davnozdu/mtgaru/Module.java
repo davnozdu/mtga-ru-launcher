@@ -91,6 +91,13 @@ public class Module {
         try {
             put(zos, "module.prop", asset("module.prop"));
             put(zos, "watch.sh", asset("watch.sh"));
+            zos.putNextEntry(new ZipEntry("journal-buffer"));
+            try (InputStream in = ctx.getAssets().open("journal-buffer")) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) zos.write(buf, 0, n);
+            }
+            zos.closeEntry();
             put(zos, "service.sh", asset("service.sh"));
             put(zos, "sepolicy.rule", asset("sepolicy.rule"));
             // нативный агент (Zygisk) — из библиотек самого APK

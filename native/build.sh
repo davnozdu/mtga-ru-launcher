@@ -14,3 +14,7 @@ mkdir -p out
   -o out/arm64-v8a.so src/main.cpp src/core.cpp third_party/and64inlinehook/And64InlineHook.cpp -llog
 "$STRIP" --strip-unneeded out/arm64-v8a.so
 ls -l out/arm64-v8a.so
+
+CC=${CXX%++}
+"$CC" -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Wl,-z,max-page-size=16384 -o out/journal-buffer src/journal_buffer.c
+"$STRIP" --strip-unneeded out/journal-buffer

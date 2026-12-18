@@ -27,12 +27,18 @@ public class Fgs extends Service {
     /** Активность на экране (тогда службу можно гасить, если задачи нет). */
     public static volatile boolean visible = false;
 
-    public static void start(Context c) {
+    // A requested foreground service must be promoted before it can be stopped.
+    // onPause can run before onStartCommand (e.g. launching another Activity).
+    private static boolean starting;
+    public static synchronized void start(Context c) {
+        if (starting) return;
+        starting = true;
         Intent i = new Intent(c, Fgs.class);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) c.startForegroundService(i);
             else c.startService(i);
         } catch (Exception ignored) {
+            starting = false;
             // фоновая служба запрещена — работаем как раньше, без неё
         }
     }
@@ -41,9 +47,9 @@ public class Fgs extends Service {
     public static volatile RuServer server = null;
 
     /** Гасим только если пользователь не смотрит на приложение и никакой работы нет. */
-    public static void stopIfIdle(Context c) {
+    public static synchronized void stopIfIdle(Context c) {
         RuServer s = server;
-        if (visible || (s != null && s.isBusy()) || GameOpts.showOriginal(c)) return;
+        if (starting || visible || (s != null && s.isBusy()) || GameOpts.showOriginal(c)) return;
         try {
             c.stopService(new Intent(c, Fgs.class));
         } catch (Exception ignored) {
@@ -88,8 +94,12 @@ public class Fgs extends Service {
                 startForeground(ID, b.build());
             }
         } catch (RuntimeException e) {
-            // Android 12+ может запретить foreground при перезапуске из фона — работаем без него
+            android.util.Log.w("MTGARU", "Не удалось запустить foreground-службу", e);
+            synchronized (Fgs.class) { starting = false; }
+            stopSelf(startId);
+            return START_NOT_STICKY;
         }
+        synchronized (Fgs.class) { starting = false; }
 
         // intent == null: система сама перезапустила службу после убийства процесса.
         // Поднимаем сервер — он продолжит прерванный перевод.
@@ -100,7 +110,7 @@ public class Fgs extends Service {
         // пока в игре показан оригинал, агенту нужен живой сервер лаунчера
         if (GameOpts.showOriginal(this)) return START_NOT_STICKY;
         // перезапуск после убийства, а продолжать нечего и экран закрыт — уходим
-        if (!visible) stopSelf();
+        if (!visible) stopSelf(startId);
         return START_NOT_STICKY;
     }
 

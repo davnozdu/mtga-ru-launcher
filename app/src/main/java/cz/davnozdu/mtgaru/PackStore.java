@@ -448,10 +448,21 @@ public class PackStore {
      * и импортирует его так же, как загруженный файл. Ссылка запоминается.
      */
     public Info download(String url, boolean mergeWithActive) throws IOException {
+        return download(url, mergeWithActive, true);
+    }
+
+    public boolean hasDefaultPack(String name) {
+        for (Info info : list()) {
+            if (name.equals(info.name) && new File(new File(root, info.slug), "pack.json").isFile()) return true;
+        }
+        return false;
+    }
+
+    public Info download(String url, boolean mergeWithActive, boolean rememberUrl) throws IOException {
         String u = url == null ? "" : url.trim();
         if (u.isEmpty()) u = DEFAULT_SYNC_URL;
         if (!u.startsWith("https://") && !u.startsWith("http://")) throw new IOException("ссылка должна начинаться с https://");
-        prefs.edit().putString("sync_url", u).apply();
+        if (rememberUrl) prefs.edit().putString("sync_url", u).apply();
         // имя пака — из исходной ссылки, а не из адреса CDN после перенаправления
         String path = u;
         int q = path.indexOf('?');

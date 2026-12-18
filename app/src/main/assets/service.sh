@@ -34,9 +34,12 @@ if [ -n "$PKG" ]; then
   fi
 fi
 
+if [ -f "$MODDIR/journal-buffer" ]; then
+  cp -f "$MODDIR/journal-buffer" "$D/journal-buffer" && chmod 755 "$D/journal-buffer"
+fi
 cp -f "$MODDIR/watch.sh" "$D/watch.sh" && chmod 755 "$D/watch.sh"
 rm -f "$D/run.js"          # старое место словаря: теперь run.js лежит в каталоге лаунчера
-rm -rf "$D/watch.lock" "$D"/inj-* "$D"/native-* "$D"/cap-* "$D"/mon-*   # после перезагрузки старые блокировки недействительны
+rm -rf "$D/watch.lock" "$D"/inj-* "$D"/native-* "$D"/cap-* "$D"/mon-* "$D"/limited-*   # после перезагрузки старые блокировки недействительны
 
 # Надзиратель: если watcher упадёт или его убьют, через 10 с он поднимется снова.
 # Второй экземпляр watch.sh сразу выходит (блокировка), так что цикл ничего не дублирует.

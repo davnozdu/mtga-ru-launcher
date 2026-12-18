@@ -49,12 +49,13 @@ jobs:
           set -e
           native/build.sh "$ANDROID_NDK_LATEST_HOME"
           cp native/out/arm64-v8a.so app/src/main/jniLibs/arm64-v8a/libmtgaru_native.so
+          cp native/out/journal-buffer app/src/main/assets/journal-buffer
 
       - name: Version
         id: ver
         run: |
           # versionCode растёт с каждой сборкой — по нему лаунчер понимает, что вышло обновление
-          CODE=$((1000 + ${GITHUB_RUN_NUMBER}))
+          CODE=$((1002 + ${GITHUB_RUN_NUMBER}))
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then NAME="${GITHUB_REF#refs/tags/v}"; else NAME="dev-${GITHUB_RUN_NUMBER}"; fi
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
@@ -72,12 +73,13 @@ jobs:
           mkdir -p dist/module
           cp app/src/main/assets/module.prop dist/module/
           cp app/src/main/assets/watch.sh dist/module/
+          cp native/out/journal-buffer dist/module/
           cp app/src/main/assets/service.sh dist/module/
           cp app/src/main/jniLibs/arm64-v8a/libfridainject.so dist/module/frida-inject
           cp app/src/main/assets/sepolicy.rule dist/module/
           mkdir -p dist/module/zygisk
           cp native/out/arm64-v8a.so dist/module/zygisk/arm64-v8a.so
-          chmod 755 dist/module/watch.sh dist/module/service.sh dist/module/frida-inject
+          chmod 755 dist/module/watch.sh dist/module/service.sh dist/module/frida-inject dist/module/journal-buffer
           (cd dist/module && zip -r ../mtga_ru_module.zip .)
           cp app/build/outputs/apk/debug/app-debug.apk dist/mtga-ru-launcher.apk
           # манифест для автообновления: лаунчер сверяет versionCode и sha256 перед установкой

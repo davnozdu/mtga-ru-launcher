@@ -45,7 +45,6 @@ public class Journal {
 
     private static final long READ_MAX = 8L * 1024 * 1024;
     private static final long IMG_CACHE_MAX = 100L * 1024 * 1024;
-    private static final int KEEP_LOGS = 8;
     private static final String PREFS = "journal";
 
     private final Context ctx;
@@ -97,6 +96,29 @@ public class Journal {
         }
     }
 
+    private static final Object KV_WRITE = new Object();
+
+    private static String revision(byte[] bytes) throws java.security.NoSuchAlgorithmException {
+        if (bytes == null) return "missing";
+        byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+        StringBuilder result = new StringBuilder();
+        for (byte b : digest) result.append(String.format(java.util.Locale.US, "%02x", b & 0xff));
+        return result.toString();
+    }
+
+    private static byte[] readKv(File f) throws IOException {
+        try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
+            long length = r.length();
+            if (length > (64L << 20)) throw new IOException("Слишком большая запись журнала");
+            byte[] data = new byte[(int) length];
+            r.readFully(data);
+            return data;
+        } catch (java.io.FileNotFoundException e) {
+            if (!f.exists()) return null;
+            throw e;
+        }
+    }
+
     private File kvDir() {
         File d = new File(ctx.getFilesDir(), "journal/kv");
         d.mkdirs();
@@ -125,7 +147,10 @@ public class Journal {
                 o.put("llm", llm.configured());
                 o.put("overlay", false);
                 o.put("capture", captureFlag().exists());
+                o.put("captureLimited", new File(module.ext(), "journal-limit").exists());
                 o.put("moduleCapture", moduleCanCapture());
+                File caps = new File(module.ext(), "module-caps");
+                o.put("bufferedCapture", caps.exists() && new String(readAll(caps, 4096), StandardCharsets.UTF_8).contains("journal-buffered"));
                 o.put("bubble", bubbleOn(ctx));
                 o.put("overlayPermission", canOverlay(ctx));
                 boolean hasDb = cardDb() != null;
@@ -164,8 +189,10 @@ public class Journal {
                 send(s, 200, "application/octet-stream", data, "X-Size: " + size + "\r\n");
             } else if (get && route.equals("/api/journal/kv")) {
                 File f = kvFile(q.get("key"));
-                if (f == null || !f.exists()) err(s, 404, "нет");
-                else send(s, 200, "application/json; charset=utf-8", readAll(f, 64 << 20), null);
+                byte[] data = f == null ? null : readKv(f);
+                if (f == null) err(s, 400, "Некорректный ключ");
+                else if (data == null) err(s, 404, "нет");
+                else send(s, 200, "application/json; charset=utf-8", data, "X-Revision: " + revision(data) + "\r\n");
             } else if (post && route.equals("/api/journal/kv")) {
                 File f = kvFile(q.get("key"));
                 if (f == null) {
@@ -173,19 +200,32 @@ public class Journal {
                     return true;
                 }
                 String text = new String(body, StandardCharsets.UTF_8).trim();
-                // только корректный JSON: страница не должна портить свои же данные
                 if (text.startsWith("[")) new JSONArray(text);
                 else new JSONObject(text);
-                File tmp = new File(f.getPath() + ".tmp");
-                try (FileOutputStream o = new FileOutputStream(tmp)) {
-                    o.write(body);
-                    o.getFD().sync();
+                boolean saved = false;
+                synchronized (KV_WRITE) {
+                    String expected = q.get("rev");
+                    if (expected == null || expected.equals(revision(readKv(f)))) {
+                        File tmp = new File(f.getPath() + ".tmp");
+                        try (FileOutputStream o = new FileOutputStream(tmp)) {
+                            o.write(body);
+                            o.getFD().sync();
+                        }
+                        if (!tmp.renameTo(f)) throw new IOException("не удалось сохранить");
+                        saved = true;
+                    }
                 }
-                if (!tmp.renameTo(f)) throw new IOException("не удалось сохранить");
-                json(s, 200, new JSONObject().put("ok", true));
+                if (saved) json(s, 200, new JSONObject().put("ok", true));
+                else err(s, 409, "Запись изменена другим окном");
             } else if (post && route.equals("/api/journal/kv-del")) {
                 File f = kvFile(q.get("key"));
-                if (f != null) f.delete();
+                if (f == null) {
+                    err(s, 400, "Некорректный ключ");
+                    return true;
+                }
+                synchronized (KV_WRITE) {
+                    if (f.exists() && !f.delete()) throw new IOException("не удалось удалить запись");
+                }
                 json(s, 200, new JSONObject().put("ok", true));
             } else if (get && route.equals("/api/journal/kv-list")) {
                 String prefix = q.get("prefix") == null ? "" : q.get("prefix");
@@ -285,11 +325,7 @@ public class Journal {
                 return Long.compare(b.lastModified(), a.lastModified());
             }
         });
-        // старые записи — прочь: модуль тоже чистит, это подстраховка
-        if (fs.length > KEEP_LOGS) {
-            for (int i = KEEP_LOGS; i < fs.length; i++) fs[i].delete();
-            fs = Arrays.copyOf(fs, KEEP_LOGS);
-        }
+        // Удалением исходных файлов занимается watcher: активный файл должен остаться доступным.
         return fs;
     }
 

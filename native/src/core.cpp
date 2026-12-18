@@ -88,18 +88,49 @@ std::string utf16to8(const uint16_t* s, size_t n) {
 }
 
 // динамические строки: время до конца события, счётчики (как REGEX в агенте на JS)
-static const char* const kBuiltin[][2] = {
-    {"^Starts in (.+)$", "Начало через $1"},
-    {"^Sign-up ends in (.+)$", "Регистрация завершится через $1"},
-    {"^Signups? close in (.+)$", "Регистрация закроется через $1"},
-    {"^Ends in (.+)$", "Закончится через $1"},
-    {"^(.+) ends in (.+)$", "$1 закончится через $2"},
-    {"^(.+) starts in (.+)$", "$1 начнётся через $2"},
-    {"^Time left[: ]+(.+)$", "Осталось: $1"},
-    {"^(\\d+)\\s+days? left$", "Осталось дней: $1"},
-    {"^(\\d+)\\s+hours? left$", "Осталось часов: $1"},
-    {"^(\\d+)\\s+minutes? left$", "Осталось минут: $1"},
+static const char* const kBuiltin[][3] = {
+    {"^Starts in (.+)$", "Начало через $1", "starts in"},
+    {"^Sign-up ends in (.+)$", "Регистрация завершится через $1", "sign-up ends in"},
+    {"^Signups? close in (.+)$", "Регистрация закроется через $1", "close in"},
+    {"^Ends in (.+)$", "Закончится через $1", "ends in"},
+    {"^(.+) ends in (.+)$", "$1 закончится через $2", "ends in"},
+    {"^(.+) starts in (.+)$", "$1 начнётся через $2", "starts in"},
+    {"^Time left[: ]+(.+)$", "Осталось: $1", "time left"},
+    {"^(\\d+)\\s+days? left$", "Осталось дней: $1", "day"},
+    {"^(\\d+)\\s+hours? left$", "Осталось часов: $1", "hour"},
+    {"^(\\d+)\\s+minutes? left$", "Осталось минут: $1", "minute"},
 };
+
+// A leading ^ only constrains every alternative if there is no top-level |.
+// Prefixes must be mandatory literal characters, never optional atoms.
+static bool anchoredPattern(const std::string& pattern) {
+    if (pattern.empty() || pattern.front() != '^') return false;
+    int depth = 0;
+    bool inClass = false;
+    for (size_t i = 1; i < pattern.size(); i++) {
+        char c = pattern[i];
+        if (c == '\\') { i++; continue; }
+        if (inClass) {
+            if (c == ']') inClass = false;
+            continue;
+        }
+        if (c == '[') inClass = true;
+        else if (c == '(') depth++;
+        else if (c == ')') depth--;
+        else if (c == '|' && depth == 0) return false;
+    }
+    return true;
+}
+
+static std::string literalPrefix(const std::string& pattern) {
+    size_t i = 1;
+    for (; i < pattern.size(); i++) {
+        unsigned char c = pattern[i];
+        if (c >= 128 || std::strchr(".^$|()[]{}*+?\\", c)) break;
+    }
+    if (i > 1 && i < pattern.size() && std::strchr("*?{", pattern[i])) i--;
+    return pattern.substr(1, i - 1);
+}
 
 bool Dict::open(const void* data, size_t size, std::string* err) {
     h_ = nullptr;
@@ -148,14 +179,17 @@ bool Dict::open(const void* data, size_t size, std::string* err) {
         const uint16_t* ps = str(rp[i].pattern, &pl);
         const uint16_t* rs = str(rp[i].replace, &rl);
         try {
-            rx_.push_back({std::regex(utf16to8(ps, pl), std::regex::ECMAScript), utf16to8(rs, rl)});
+            std::string pattern = utf16to8(ps, pl);
+            bool anchored = anchoredPattern(pattern);
+            rx_.push_back({std::regex(pattern, std::regex::ECMAScript), utf16to8(rs, rl),
+                           nullptr, anchored, anchored ? literalPrefix(pattern) : std::string()});
         } catch (...) {
             rxBad_++;
         }
     }
     for (const auto& b : kBuiltin) {
         try {
-            rx_.push_back({std::regex(b[0], std::regex::ECMAScript | std::regex::icase), b[1]});
+            rx_.push_back({std::regex(b[0], std::regex::ECMAScript | std::regex::icase), b[1], b[2], true, {}});
         } catch (...) {
             rxBad_++;
         }
@@ -175,6 +209,11 @@ uint32_t Dict::find(const Entry* t, uint32_t cap, uint64_t h) const {
 }
 
 Result Dict::translate(const uint16_t* s, size_t n) {
+    if (!n || n > kMaxLen) return {};
+    return translate(s, n, fnv(s, n));
+}
+
+Result Dict::translate(const uint16_t* s, size_t n, uint64_t hash) {
     Result r;
     if (!h_ || n == 0 || n > kMaxLen) return r;
     bool latin = false;
@@ -185,7 +224,7 @@ Result Dict::translate(const uint16_t* s, size_t n) {
     }
     if (!latin) return r;                                      // числа, таймеры, значки
 
-    uint32_t v = find(exact_, h_->exactCap, fnv(s, n));
+    uint32_t v = find(exact_, h_->exactCap, hash);
     if (v == kEmpty) {
         size_t m = normalize(s, n, buf_);
         if (m) v = find(norm_, h_->normCap, fnv(buf_, m));
@@ -200,9 +239,21 @@ Result Dict::translate(const uint16_t* s, size_t n) {
     }
     if (rx_.empty()) return r;
     std::string u8 = utf16to8(s, n);
-    for (auto& x : rx_) {
+    std::string folded;
+    bool foldedReady = false;
+    for (const auto& x : rx_) {
+        if (!x.prefix.empty() && u8.compare(0, x.prefix.size(), x.prefix) != 0) continue;
+        if (x.required) {
+            if (!foldedReady) {
+                folded = u8;
+                for (char& c : folded) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                foldedReady = true;
+            }
+            if (folded.find(x.required) == std::string::npos) continue;
+        }
         try {
-            if (std::regex_search(u8, x.re)) {
+            auto flags = x.anchored ? std::regex_constants::match_continuous : std::regex_constants::match_default;
+            if (std::regex_search(u8, x.re, flags)) {
                 std::string out = std::regex_replace(u8, x.re, x.repl, std::regex_constants::format_first_only);
                 if (out != u8) {
                     r.kind = Kind::Dynamic;

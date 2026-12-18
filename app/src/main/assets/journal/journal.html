@@ -87,24 +87,48 @@ function post(path, params, body) {
   return fetch('/api/journal/' + path + (params ? '?' + q(params) : ''), {
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
     body: body === undefined ? '{}' : JSON.stringify(body)
-  }).then(function (r) { return r.json().catch(function () { return { ok: r.ok }; }); });
+  }).then(function (r) {
+    return r.json().then(function (v) {
+      if (!r.ok || v.ok === false) {
+        var e = new Error(v.error || 'HTTP ' + r.status);
+        e.status = r.status;
+        throw e;
+      }
+      return v;
+    });
+  });
 }
-var kvCache = {};
-function kvGet(key, dflt) {
-  if (kvCache[key] !== undefined) return Promise.resolve(kvCache[key]);
+function kvRead(key, dflt) {
   return fetch('/api/journal/kv?' + q({ key: key }), { cache: 'no-store', credentials: 'same-origin' })
-    .then(function (r) { return r.status === 404 ? dflt : r.json(); })
-    .then(function (v) { if (v === undefined || v === null) v = dflt; kvCache[key] = v; return v; })
-    .catch(function () { return dflt; });
+    .then(function (r) {
+      if (r.status === 404) return { value: dflt, rev: 'missing' };
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json().then(function (v) { return { value: v, rev: r.headers.get('X-Revision') }; });
+    });
+}
+function kvGet(key, dflt) {
+  return kvRead(key, dflt).then(function (r) { return r.value; });
 }
 function kvPut(key, val) {
-  kvCache[key] = val;
   return post('kv', { key: key }, val);
 }
+function kvUpdate(key, dflt, mutate, attempts) {
+  return kvRead(key, dflt).then(function (r) {
+    var before = JSON.stringify(r.value);
+    var val = mutate(r.value);
+    if (JSON.stringify(val) === before) return val;
+    return post('kv', { key: key, rev: r.rev }, val).then(function () { return val; }, function (e) {
+      if (e.status === 409 && (attempts || 0) < 8) return kvUpdate(key, dflt, mutate, (attempts || 0) + 1);
+      throw e;
+    });
+  });
+}
 function kvDel(key) {
-  delete kvCache[key];
   return post('kv-del', { key: key });
 }
+window.addEventListener('unhandledrejection', function (e) {
+  alert('Ошибка журнала: ' + (e.reason && e.reason.message || e.reason));
+});
 
 /* ------------------------------------------------------------------ карты */
 
@@ -161,7 +185,7 @@ function tile(g, opts) {
   var cls = 'cc' + (opts.tap ? ' tap' : '');
   var h = '<div class="' + cls + '" data-g="' + g + '">';
   if (g > 0) {
-    h += '<img loading="lazy" decoding="async" alt="" src="' + esc(imgUrl(g, 's')) + '" onerror="this.outerHTML=\'<div class=noimg>' + esc(nameOf(g)).replace(/'/g, '') + '</div>\'">';
+    h += '<img loading="lazy" decoding="async" alt="" src="' + esc(imgUrl(g, 's')) + '" onerror="this.outerHTML=\'<div class=noimg>' + 'нет изображения' + '</div>\'">';
   } else {
     h += '<div class="noimg">скрыто</div>';
   }
@@ -177,13 +201,22 @@ var bookmarks = {};
 function loadBookmarks() {
   return kvGet('bookmarks', {}).then(function (b) { bookmarks = b || {}; });
 }
+var pendingBookmarks = {};
 function toggleBookmark(g, ctx) {
   g = +g;
-  if (bookmarks[g]) delete bookmarks[g];
-  else bookmarks[g] = { g: g, at: Date.now(), from: ctx && ctx.match || '', c: ctx && ctx.c || '', ty: ctx && ctx.ty || [] };
-  var all = document.querySelectorAll('[data-star="' + g + '"]');
-  for (var i = 0; i < all.length; i++) all[i].classList.toggle('on', !!bookmarks[g]);
-  return kvPut('bookmarks', bookmarks);
+  if (pendingBookmarks[g]) return pendingBookmarks[g];
+  var add = !bookmarks[g];
+  pendingBookmarks[g] = kvUpdate('bookmarks', {}, function (current) {
+    if (add) current[g] = { g: g, at: Date.now(), from: ctx && ctx.match || '', c: ctx && ctx.c || '', ty: ctx && ctx.ty || [] };
+    else delete current[g];
+    return current;
+  }).then(function (current) {
+    bookmarks = current;
+    var all = document.querySelectorAll('[data-star="' + g + '"]');
+    for (var i = 0; i < all.length; i++) all[i].classList.toggle('on', !!bookmarks[g]);
+    delete pendingBookmarks[g];
+  }, function (e) { delete pendingBookmarks[g]; throw e; });
+  return pendingBookmarks[g];
 }
 
 /* ------------------------------------------------------------------ чтение лога */
@@ -235,8 +268,6 @@ function keepCount() {
   return n >= 10 && n <= 5000 ? n : 100;
 }
 
-var liveParsers = {};   // для живого режима: парсер не пересоздаётся между опросами
-
 /**
  * Дочитывает источники с сохранённых смещений. Ничего не перечитывается заново:
  * незаконченный матч продолжается со смещения его начала.
@@ -246,31 +277,49 @@ function ingest(progress) {
   ingestBusy = Promise.all([api('sources'), kvGet('src-state', {}), kvGet('index', []), loadSettings()]).then(function (r) {
     var sources = r[0].sources || [];
     var state = r[1] || {};
+    var originalState = JSON.parse(JSON.stringify(state));
+    var updated = {};
     var index = r[2] || [];
     var byId = {};
     index.forEach(function (x) { byId[x.id] = x; });
     var changed = 0;
     var seq = Promise.resolve();
     sources.forEach(function (src) {
-      seq = seq.then(function () { return ingestOne(src, state, byId, progress).then(function (n) { changed += n; }); });
+      seq = seq.then(function () { return ingestOne(src, state, byId, updated, progress).then(function (n) { changed += n; }); });
     });
     return seq.then(function () {
-      var arr = Object.keys(byId).map(function (k) { return byId[k]; });
-      arr.sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
-      var keep = keepCount();
-      if (arr.length > keep) {
-        // старые матчи удаляются вместе с заметками и разбором; картинки карт для закладок живут в кэше отдельно
-        arr.slice(keep).forEach(function (x) { kvDel(matchKey(x.id)); });
-        arr = arr.slice(0, keep);
-        changed++;
-      }
-      return Promise.all([kvPut('src-state', state), changed ? kvPut('index', arr) : null]).then(function () { return changed; });
+      var removed = [];
+      return kvUpdate('index', [], function (current) {
+        var rows = {};
+        current.forEach(function (x) { rows[x.id] = x; });
+        Object.keys(updated).forEach(function (id) {
+          var old = rows[id], row = updated[id];
+          if (!old || (!old.done && (row.done || row.end >= old.end))) rows[id] = row;
+        });
+        var arr = Object.keys(rows).map(function (k) { return rows[k]; });
+        arr.sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+        removed = arr.slice(keepCount());
+        return arr.slice(0, keepCount());
+      }).then(function () {
+        return Promise.all(removed.map(function (x) { return kvDel(matchKey(x.id)); }));
+      }).then(function () {
+        return kvUpdate('src-state', {}, function (current) {
+          Object.keys(originalState).forEach(function (id) {
+            if (!sources.some(function (src) { return src.id === id; }) && JSON.stringify(current[id]) === JSON.stringify(originalState[id])) delete current[id];
+          });
+          Object.keys(state).forEach(function (id) {
+            if (!sources.some(function (src) { return src.id === id; })) return;
+            if (JSON.stringify(current[id]) === JSON.stringify(originalState[id])) current[id] = state[id];
+          });
+          return current;
+        });
+      }).then(function () { return changed + removed.length; });
     });
   }).then(function (n) { ingestBusy = null; return n; }, function (e) { ingestBusy = null; throw e; });
   return ingestBusy;
 }
 
-function ingestOne(src, state, byId, progress) {
+function ingestOne(src, state, byId, updated, progress) {
   var st = state[src.id] || { off: 0, tail: '' };
   var start = st.off || 0;
   var check = (start > 0 && start <= src.size && st.tail)
@@ -278,18 +327,13 @@ function ingestOne(src, state, byId, progress) {
     : Promise.resolve(start === 0 || false);
   return check.then(function (same) {
     if (!same || start > src.size) start = 0;
-    if (start >= src.size) return 0;
-    var keep = LIVE ? liveParsers[src.id] : null;
-    var parser, scanner;
-    if (keep && keep.off === start) { parser = keep.p; scanner = keep.s; }
-    else {
-      parser = new ML.Parser();
-      scanner = new ML.Scanner(src.kind, function (o, off, h) { parser.entry(o, off, h); });
-    }
+    if (start >= src.size || (same && start > 0 && st.size === src.size && st.mtime === src.mtime)) return 0;
+    var parser = new ML.Parser();
+    var scanner = new ML.Scanner(src.kind, function (o, off, h) { parser.entry(o, off, h); });
     var off = start, readTo = start;
     function step() {
       if (off >= src.size) return Promise.resolve();
-      return readBytes(src.id, off, CHUNK).then(function (r) {
+      return readBytes(src.id, off, Math.min(CHUNK, src.size - off)).then(function (r) {
         if (!r.bytes.length) { off = src.size; return; }
         readTo = scanner.push(r.bytes, off);
         off += r.bytes.length;
@@ -309,23 +353,21 @@ function ingestOne(src, state, byId, progress) {
         // уже сохранённый законченный матч не перезаписываем (там могут быть заметки)
         if (prev && prev.done && !rec.complete) return;
         n++;
-        byId[id] = indexRow(rec);
-        saves.push(kvGet(matchKey(id), null).then(function (old) {
-          if (old && old.note) rec.note = old.note;
-          if (old && old.review) rec.review = old.review;
-          kvCache[matchKey(id)] = undefined;
-          return kvPut(matchKey(id), rec);
+        saves.push(kvUpdate(matchKey(id), null, function (old) {
+          if (old && (old.complete || (!rec.complete && old.endedAt > rec.endedAt))) return old;
+          if (old && old.note !== undefined) rec.note = old.note;
+          if (old && old.review !== undefined) rec.review = old.review;
+          return rec;
+        }).then(function (saved) {
+          byId[id] = updated[id] = indexRow(saved);
         }));
       });
-      var safe = parser.safeOffset(readTo);
+      var safe = parser.safeOffset(scanner.safeOffset(readTo));
       return Promise.all(saves).then(function () {
-        if (LIVE && safe < readTo) {
-          liveParsers[src.id] = { p: parser, s: scanner, off: off };   // в живом режиме держим разбор
-        } else delete liveParsers[src.id];
         var tailLen = Math.min(64, safe);
-        if (safe === 0) { state[src.id] = { off: 0, tail: '' }; return n; }
+        if (safe === 0) { state[src.id] = { off: 0, tail: '', size: src.size, mtime: src.mtime }; return n; }
         return readBytes(src.id, safe - tailLen, tailLen).then(function (t) {
-          state[src.id] = { off: safe, tail: hex(t.bytes), size: src.size };
+          state[src.id] = { off: safe, tail: hex(t.bytes), size: src.size, mtime: src.mtime };
           return n;
         });
       });
@@ -545,7 +587,7 @@ function renderMatch(m, gi) {
     clearTimeout(tmr);
     tmr = setTimeout(function () {
       m.note = note.value;
-      kvPut(matchKey(m.id), m).then(function () { document.getElementById('noteSt').textContent = 'сохранено'; });
+      kvUpdate(matchKey(m.id), m, function (current) { current.note = m.note; return current; }).then(function () { document.getElementById('noteSt').textContent = 'сохранено'; }).catch(function (e) { document.getElementById('noteSt').textContent = e.message; });
     }, 700);
   };
   var rb = document.getElementById('rvBtn');
@@ -568,22 +610,20 @@ function renderMatch(m, gi) {
         m.review = { text: r.text, at: Date.now() };
         out.textContent = r.text;
         rb.textContent = 'Разобрать заново';
-        return kvPut(matchKey(m.id), m);
+        return kvUpdate(matchKey(m.id), m, function (current) { current.review = m.review; return current; });
       }).catch(function (e) { rb.disabled = false; out.textContent = 'ошибка: ' + e.message; });
     };
   }
   var ds = document.getElementById('deckSave');
   if (ds) ds.onclick = function () {
-    kvGet('decks', []).then(function (decks) {
+    kvUpdate('decks', [], function (decks) {
       decks.unshift({ name: (fmtName(m.eventId) || 'Колода') + ' ' + fmtDate(m.startedAt), text: deckText(game.deck, game.side, false), at: Date.now() });
-      return kvPut('decks', decks.slice(0, 200));
+      return decks.slice(0, 200);
     }).then(function () { ds.textContent = 'Сохранено'; ds.disabled = true; });
   };
   document.getElementById('delMatch').onclick = function () {
     if (!confirm('Удалить этот матч из журнала?')) return;
-    kvGet('index', []).then(function (idx) {
-      return Promise.all([kvPut('index', idx.filter(function (x) { return x.id !== m.id; })), kvDel(matchKey(m.id))]);
-    }).then(function () { location.hash = '#/'; });
+    kvUpdate('index', [], function (idx) { return idx.filter(function (x) { return x.id !== m.id; }); }).then(function () { return kvDel(matchKey(m.id)); }).then(function () { location.hash = '#/'; });
   };
 }
 var REVIEW_SYS = 'Ты тренер по Magic: The Gathering Arena. Тебе дают запись уже сыгранного матча: только то, что игрок видел ' +
@@ -774,9 +814,9 @@ function viewDecks() {
   document.getElementById('dkSave').onclick = function () {
     var name = prompt('Название колоды', 'Колода');
     if (name === null) return;
-    kvGet('decks', []).then(function (decks) {
+    kvUpdate('decks', [], function (decks) {
       decks.unshift({ name: name, text: ta.value, at: Date.now() });
-      return kvPut('decks', decks.slice(0, 200));
+      return decks.slice(0, 200);
     }).then(renderDecks);
   };
   var bs = $app.querySelectorAll('[data-llm]');
@@ -802,8 +842,8 @@ function renderDecks() {
       var t = e.target.closest('[data-dk],[data-dkdel]');
       if (!t) return;
       if (t.hasAttribute('data-dkdel')) {
-        decks.splice(+t.getAttribute('data-dkdel'), 1);
-        kvPut('decks', decks).then(renderDecks);
+        var selected = decks[+t.getAttribute('data-dkdel')];
+        kvUpdate('decks', [], function (current) { return current.filter(function (d) { return JSON.stringify(d) !== JSON.stringify(selected); }); }).then(renderDecks);
       } else {
         document.getElementById('dk').value = decks[+t.getAttribute('data-dk')].text;
         window.scrollTo(0, 0);
@@ -865,6 +905,9 @@ function viewSources() {
       h += '<div>2. На Android игра пишет лог в системный журнал. Модуль KernelSU сохраняет его, только пока включено ниже, и только пока идёт игра.</div>';
       h += '<div class="row" style="margin-top:8px"><button id="cap" class="' + (c.capture ? 'gray' : '') + '">' + (c.capture ? 'Выключить запись лога' : 'Включить запись лога') + '</button>' +
         '<button id="bub" class="' + (c.bubble ? 'gray' : '') + '">' + (c.bubble ? 'Выключить кнопку поверх игры' : 'Включить кнопку поверх игры') + '</button></div>';
+      if (c.captureLimited) h += '<div class="warn" style="margin-top:6px">Достигнут лимит 300 МиБ. Запись возобновится при следующем запуске игры.</div>';
+      if (c.bufferedCapture) h += '<div class="muted" style="margin-top:6px">Лог хранится в RAM до минуты или до заполнения буфера (1 МиБ). Запись останавливается на 300 МиБ, старые файлы удаляются автоматически.</div>';
+      else if (c.moduleCapture) h += '<div class="warn" style="margin-top:6px">Для буферизации и автоматической очистки обновите модуль KernelSU.</div>';
       if (c.capture && c.moduleCapture === false) h += '<div class="warn" style="margin-top:6px">Установленный модуль KernelSU не умеет записывать лог. Соберите модуль на главной странице лаунчера, установите его в KernelSU и перезагрузите телефон.</div>';
       if (c.bubble && !c.overlayPermission) h += '<div class="warn" style="margin-top:6px">Разрешите приложению «Поверх других окон»: <a href="#" id="perm">открыть настройку</a>.</div>';
       if (c.bubble) h += '<div class="muted" style="margin-top:6px">Кнопка видна, пока запущена игра. Её можно перетащить, она прилипает к краю экрана. Нажатие показывает карты соперника в текущем матче, нажатие мимо панели закрывает её.</div>';
@@ -889,7 +932,7 @@ function viewSources() {
       var n = parseInt(document.getElementById('keepN').value, 10);
       if (!(n >= 10 && n <= 5000)) { alert('Число от 10 до 5000'); return; }
       settings.keep = n;
-      kvPut('settings', settings).then(function () { return kvPut('src-state', kvCache['src-state'] || {}); }).then(function () { return ingest(); }).then(function () { alert('Сохранено'); });
+      kvPut('settings', settings).then(function () { return ingest(); }).then(function () { alert('Сохранено'); });
     };
     document.getElementById('imgClr').onclick = function (e) { e.preventDefault(); post('img-clear').then(viewSources); };
   });
@@ -931,15 +974,14 @@ function viewSources() {
       var d;
       try { d = JSON.parse(rd.result); } catch (e) { st.textContent = 'файл не читается'; return; }
       Promise.all([kvGet('index', []), kvGet('bookmarks', {}), kvGet('decks', [])]).then(function (r) {
-        var idx = r[0], byId = {};
+        var idx = r[0], byId = {}, saves = [];
         idx.forEach(function (x) { byId[x.id] = x; });
-        (d.matches || []).forEach(function (m) { if (m && m.id && !byId[m.id]) { byId[m.id] = indexRow(m); kvPut(matchKey(m.id), m); } });
+        (d.matches || []).forEach(function (m) { if (m && m.id && !byId[m.id]) { byId[m.id] = indexRow(m); saves.push(kvUpdate(matchKey(m.id), null, function (old) { return old || m; })); } });
         var arr = Object.keys(byId).map(function (k) { return byId[k]; }).sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
         var bm = r[1];
         for (var k in (d.bookmarks || {})) if (!bm[k]) bm[k] = d.bookmarks[k];
         bookmarks = bm;
-        var decks = (d.decks || []).concat(r[2]).slice(0, 200);
-        return Promise.all([kvPut('index', arr), kvPut('bookmarks', bm), kvPut('decks', decks)]).then(function () {
+        return Promise.all(saves).then(function () { return Promise.all([kvUpdate('index', [], function (current) { var rows = {}; arr.concat(current).forEach(function (x) { rows[x.id] = x; }); return Object.keys(rows).map(function (id) { return rows[id]; }).sort(function (a,b) { return b.at - a.at; }); }), kvUpdate('bookmarks', {}, function (current) { for (var k in bm) if (!current[k]) current[k] = bm[k]; return current; }), kvUpdate('decks', [], function (current) { return (d.decks || []).concat(current).slice(0, 200); })]); }).then(function () {
           st.textContent = 'загружено: матчей ' + (d.matches || []).length;
         });
       });
@@ -950,6 +992,8 @@ function viewSources() {
 
 /* --- живой режим: кнопка поверх игры --- */
 var liveTimer = null;
+var liveBusy = false;
+var liveSignature = "";
 function viewLive() {
   // в панели поверх игры на Android есть мост MtgaRuPanel: крупная кнопка «закрыть»
   var panel = window.MtgaRuPanel;
@@ -961,27 +1005,32 @@ function viewLive() {
 }
 function tickLive() {
   clearTimeout(liveTimer);
-  if (document.visibilityState === 'hidden') return;   // скрыто — не тратим ресурсы
-  ingest().then(function () { return kvGet('index', []); }).then(function (idx) {
+  if (document.visibilityState === 'hidden' || liveBusy) return;   // скрыто — не тратим ресурсы
+  liveBusy = true;
+  Promise.all([ingest(), loadBookmarks()]).then(function () { return kvGet('index', []); }).then(function (idx) {
     var cur = idx[0];
     var el = document.getElementById('lv');
     if (!cur) { el.innerHTML = '<div class="muted">Матчей пока нет. Проверьте, что в игре включены Detailed Logs.</div>'; return; }
-    kvCache[matchKey(cur.id)] = undefined;
     return kvGet(matchKey(cur.id), null).then(function (m) {
       if (!m) return;
       var g = m.games[m.games.length - 1];
       var ids = Object.keys(g.opp);
+      var signature = JSON.stringify([m.id, g.n, m.complete, ids, ids.map(function (id) { return !!bookmarks[id]; })]);
+      if (liveSignature === signature) return;
       return needCards(ids).then(function () {
         document.getElementById('lst2').textContent = (m.complete ? 'матч закончен' : 'игра ' + g.n) + ' · ' + fmtName(m.eventId);
+        liveSignature = signature;
         el.innerHTML = ids.length ? '<div class="cards">' + ids.reverse().map(function (x) { return tile(+x, { star: true }); }).join('') + '</div>' :
           '<div class="muted">Соперник ещё не открыл ни одной карты.</div>';
       });
     });
   }).catch(function (e) {
     var el = document.getElementById('lv');
+    liveSignature = '';
     if (el) el.innerHTML = '<div class="bad">' + esc(e.message) + '</div>';
   }).then(function () {
-    liveTimer = setTimeout(tickLive, 4000);
+    liveBusy = false;
+    if (document.visibilityState !== 'hidden') liveTimer = setTimeout(tickLive, 4000);
   });
 }
 document.addEventListener('visibilitychange', function () { if (LIVE && document.visibilityState === 'visible') tickLive(); });
@@ -1013,7 +1062,7 @@ function route() {
   if (LIVE) return viewLive();
   clearTimeout(liveTimer);
   if (h.indexOf('m/') === 0) return viewMatch(decodeURIComponent(h.slice(2)));
-  if (h === 'b') return viewBookmarks();
+  if (h === 'b') return loadBookmarks().then(viewBookmarks);
   if (h === 'd') return viewDecks();
   if (h === 's') return viewSources();
   return viewList();

@@ -41,7 +41,7 @@ ORPHAN_GROUP=""
 LOG_MAX=262144          # лог модуля не растёт бесконечно: держим ~256 КБ
 GLOG=$APPDIR/gamelog
 GLOG_KEEP=8             # журнал: последних записей лога игры
-GLOG_MAX=314572800      # одна запись не больше 300 МБ
+GLOG_MAX=314572800      # не больше 300 МБ на файл и на архив логов
 
 log() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"
@@ -108,7 +108,7 @@ cleanup() {
   INOTIFY_PID=""
   LOGCAT_PID=""
   [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK"
-  rm -f "$DIR/watch.pid"
+  rm -f "$DIR/watch.pid" "$APPDIR/game-running" "$APPDIR/journal-limit"
 }
 trap cleanup EXIT
 # в sh обработчик TERM/INT не завершает скрипт сам — выходим явно
@@ -130,13 +130,15 @@ native_on() {
 
 log "watcher start (pid $$)"
 echo "watching $$" > "$STATUS"
-rm -f "$APPDIR/game-running"   # после перезапуска watcher'а прежний pid недействителен
+rm -f "$APPDIR/game-running" "$APPDIR/journal-limit"   # после перезапуска watcher'а прежний pid недействителен
 rm -rf "$DIR"/cap-* "$DIR"/mon-*   # их циклы погибли вместе с прошлым watcher'ом
+JOURNAL_CAPS="game-tracking"
+[ -x "$DIR/journal-buffer" ] && JOURNAL_CAPS="$JOURNAL_CAPS journal journal-buffered"
 if native_on; then
-  echo "update native journal" > "$APPDIR/module-caps"
+  echo "update native $JOURNAL_CAPS" > "$APPDIR/module-caps"
   log "нативный агент (Zygisk) доступен — перевод подключается при старте игры без Frida"
 else
-  echo "update journal" > "$APPDIR/module-caps"
+  echo "update $JOURNAL_CAPS" > "$APPDIR/module-caps"
 fi
 
 collect() {
@@ -215,49 +217,104 @@ INOTIFY_PID=$!
 # Журнал партий. Без читерства: пишется только то, что сама игра выводит в системный журнал
 # под тегом Unity (Detailed Logs) — то же, что игра пишет в Player.log на ПК. В память и сеть
 # игры ничего не лезет. Запись идёт, только пока есть флаг journal-on и жив процесс игры.
+# Храним до восьми файлов и до 300 МБ суммарно, удаляя старые первыми.
+prune_logs() {
+  local file size total=0 count=0
+  for file in $(ls -t "$GLOG"/logcat-*.log 2>/dev/null); do
+    size=$(stat -c %s "$file" 2>/dev/null || echo 0)
+    count=$((count+1))
+    total=$((total+size))
+  done
+  for file in $(ls -tr "$GLOG"/logcat-*.log 2>/dev/null); do
+    [ "$count" -le "$GLOG_KEEP" ] && [ "$total" -le "$GLOG_MAX" ] && break
+    [ "$file" = "$1" ] && continue
+    size=$(stat -c %s "$file" 2>/dev/null || echo 0)
+    if rm -f "$file"; then
+      total=$((total-size))
+      count=$((count-1))
+    fi
+  done
+}
+
 capture_start() {
-  pid=$1
+  local pid=$1 out start
   [ -f "$APPDIR/journal-on" ] || return 0
-  mkdir "$DIR/cap-$pid" 2>/dev/null || return 0      # одна запись на pid
+  start=$(cut -d' ' -f22 "/proc/$pid/stat" 2>/dev/null)
+  [ -n "$start" ] || return 0
+  if [ "$(cat "$DIR/limited-$pid" 2>/dev/null)" = "$start" ]; then
+    echo "$pid" > "$APPDIR/journal-limit"
+    return 0
+  fi
+  mkdir "$DIR/cap-$pid" 2>/dev/null || return 0
   mkdir -p "$GLOG"
-  # старые записи — прочь, держим последние GLOG_KEEP
-  ls -t "$GLOG"/logcat-*.log 2>/dev/null | tail -n +"$GLOG_KEEP" | while read -r old; do rm -f "$old"; done
-  out="$GLOG/logcat-$(date +%Y%m%d-%H%M%S).log"
-  : > "$out"; chmod 644 "$out" 2>/dev/null
-  log "журнал: запись лога игры pid=$pid → ${out##*/}"
-  # -v raw: только текст сообщений; без -T: с начала буфера этого процесса (игра могла стартовать раньше)
-  logcat -v raw --pid="$pid" -s Unity:V >> "$out" 2>/dev/null &
+  out="$GLOG/logcat-$(date +%Y%m%d-%H%M%S)-$pid.log"
+  while [ -e "$out" ]; do out="${out%.log}-1.log"; done
+  echo "$out" > "$DIR/cap-$pid/file"
+  if [ -x "$DIR/journal-buffer" ]; then
+    "$DIR/journal-buffer" "$out" "$GLOG_MAX" logcat -v raw --pid="$pid" -s Unity:V 2>> "$LOG" &
+  else
+    log "журнал: отсутствует journal-buffer, обновите модуль"
+    rm -rf "$DIR/cap-$pid"
+    return 1
+  fi
   echo $! > "$DIR/cap-$pid/logcat"
+  prune_logs "$out"
+  log "журнал: запись лога игры pid=$pid → ${out##*/}"
 }
 
 capture_stop() {
-  pid=$1
+  local pid=$1 lp
   [ -d "$DIR/cap-$pid" ] || return 0
   lp=$(cat "$DIR/cap-$pid/logcat" 2>/dev/null)
-  [ -n "$lp" ] && kill "$lp" 2>/dev/null
+  if [ -n "$lp" ] && kill "$lp" 2>/dev/null; then
+    # Даём буферизатору записать остаток перед удалением старых файлов.
+    local tries=0
+    while kill -0 "$lp" 2>/dev/null && [ "$tries" -lt 3 ]; do
+      sleep 1
+      tries=$((tries+1))
+    done
+  fi
   rm -rf "$DIR/cap-$pid"
   log "журнал: запись лога игры pid=$pid остановлена"
 }
 
 # Игра запущена: метка game-running и надзор до её завершения (проверка раз в 5 с — копейки).
 game_started() {
-  pid=$1
+  local pid=$1 start
+  start=$(cut -d' ' -f22 "/proc/$pid/stat" 2>/dev/null)
+  [ -n "$start" ] || return 0
   kill -0 "$pid" 2>/dev/null || return 0
   echo "$pid" > "$APPDIR/game-running"
   chmod 644 "$APPDIR/game-running" 2>/dev/null
-  capture_start "$pid"
+  capture_start "$pid" || true
   mkdir "$DIR/mon-$pid" 2>/dev/null || return 0
   (
-    while kill -0 "$pid" 2>/dev/null; do
+    last_size=-1
+    while [ "$(cut -d' ' -f22 "/proc/$pid/stat" 2>/dev/null)" = "$start" ]; do
       if [ -d "$DIR/cap-$pid" ]; then
         # флаг сняли или файл разросся — останавливаем запись
-        cur=$(ls -t "$GLOG"/logcat-*.log 2>/dev/null | head -1)
+        cur=$(cat "$DIR/cap-$pid/file" 2>/dev/null)
         size=$(stat -c %s "$cur" 2>/dev/null || echo 0)
-        if [ ! -f "$APPDIR/journal-on" ] || [ "$size" -gt "$GLOG_MAX" ]; then capture_stop "$pid"; fi
+        if [ "$size" != "$last_size" ]; then
+          prune_logs "$cur"
+          last_size=$size
+        fi
+        if [ "$size" -ge "$GLOG_MAX" ]; then
+          echo "$start" > "$DIR/limited-$pid"
+          echo "$pid" > "$APPDIR/journal-limit"
+          capture_stop "$pid"
+        elif [ ! -f "$APPDIR/journal-on" ]; then capture_stop "$pid";
+        elif ! kill -0 "$(cat "$DIR/cap-$pid/logcat" 2>/dev/null)" 2>/dev/null; then
+          log "журнал: буферизатор остановился раньше лимита"
+          capture_stop "$pid"
+        fi
       fi
       sleep 5
     done
     capture_stop "$pid"
+    rm -f "$DIR/limited-$pid"
+    [ "$(cat "$APPDIR/journal-limit" 2>/dev/null)" = "$pid" ] && rm -f "$APPDIR/journal-limit"
+    prune_logs ""
     [ "$(cat "$APPDIR/game-running" 2>/dev/null)" = "$pid" ] && rm -f "$APPDIR/game-running"
     rm -rf "$DIR/mon-$pid"
   ) &
@@ -323,6 +380,14 @@ inject_pid() {
   fi
 }
 
+# Очищаем старые записи и отметки от завершённых процессов также при старте модуля.
+prune_logs ""
+for marker in "$DIR"/limited-*; do
+  [ -f "$marker" ] || continue
+  pid=${marker##*-}
+  [ "$(cat "$marker")" = "$(cut -d' ' -f22 "/proc/$pid/stat" 2>/dev/null)" ] || rm -f "$marker"
+done
+
 # Игра могла стартовать раньше watcher'а (загрузка, перезапуск модуля) — подхватываем.
 catch_up() {
   for pid in $(pidof "$GAME" 2>/dev/null); do game_started "$pid"; inject_pid "$pid"; done
@@ -342,6 +407,7 @@ catch_up
         *) continue ;;
       esac
       fields=$(echo "$line" | sed -n 's/.*: \[\(.*\)\]$/\1/p')
+      [ "$(echo "$fields" | cut -d, -f4 | tr -d ' ')" = "$GAME" ] || continue
       pid=$(echo "$fields" | cut -d, -f2 | tr -d ' ')
       [ -n "$pid" ] && { game_started "$pid"; inject_pid "$pid"; }
     done

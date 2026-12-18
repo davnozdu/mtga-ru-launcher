@@ -362,7 +362,7 @@ Il2CppString* translateStr(const Il2CppString* src) {
         if (m.res == -1) return nullptr;
         if (m.res >= 0) return dictString(static_cast<uint32_t>(m.res));
     }
-    Result r = g_dict.translate(s, n);
+    Result r = g_dict.translate(s, n, h);
     m.h = h;
     m.len = n;
     if (r.kind == Kind::Dict) {
@@ -531,9 +531,17 @@ void trackOrig(void* self, Il2CppString* src, bool translatable) {
         return;
     }
     if (it != g_origReg.end()) {
-        A.rootFree(it->second.en);
-        it->second.en = A.rootNew(src, false);
-        return;
+        if (A.target(it->second.weak) == self) {
+            auto* previous = static_cast<Il2CppString*>(A.target(it->second.en));
+            if (previous == src || (previous && strLen(previous) == strLen(src) &&
+                std::memcmp(strChars(previous), strChars(src), strLen(src) * sizeof(uint16_t)) == 0)) return;
+            GcHandle next = A.rootNew(src, false);
+            if (!next) return;
+            A.rootFree(it->second.en);
+            it->second.en = next;
+            return;
+        }
+        forgetOrig(self);
     }
     while (g_origReg.size() >= kOrigMax) forgetOrig(g_origReg.begin()->first);
     g_origReg[self] = {A.weakNew(self, false), A.rootNew(src, false)};
@@ -809,6 +817,20 @@ void setupExtras() {
 
 void* worker(void*) {
     int64_t t0 = nowMs();
+#if !defined(__ANDROID__)
+    // macOS can validate on the worker; Zygisk must finish this before specialization
+    // because its loader may remap the executable module while postAppSpecialize returns.
+    (void)madvise(const_cast<void*>(g_map), g_mapSize, MADV_WILLNEED);
+    std::string err;
+    if (!g_dict.open(g_map, g_mapSize, &err)) {
+        say("нативный агент: %s — остаёмся на английском", err.c_str());
+        return nullptr;
+    }
+    g_flags = g_dict.header().flags;
+    g_port = static_cast<uint16_t>(g_dict.header().port ? g_dict.header().port : 8737);
+    say("словарь %u пар (%zu КБ), готов за %lld мс", g_dict.header().pairs,
+        g_mapSize / 1024, static_cast<long long>(nowMs() - t0));
+#endif
     while (!il2cppLoaded()) {
         if (nowMs() - t0 > 180000) {
             say("%s не загрузилась за 3 минуты — перевод не подключён", kIl2cppLib);
@@ -1230,9 +1252,6 @@ bool mapDict(const std::string& path, std::string* err) {
     }
     g_map = p;
     g_mapSize = st.st_size;
-    if (!g_dict.open(p, g_mapSize, err)) return false;
-    g_flags = g_dict.header().flags;
-    g_port = static_cast<uint16_t>(g_dict.header().port ? g_dict.header().port : 8737);
     return true;
 }
 
@@ -1249,7 +1268,7 @@ void macEntry() {
         say("нативный агент: %s — остаёмся на английском", err.c_str());
         return;
     }
-    say("словарь %u пар (%zu КБ, отображён в память), жду il2cpp", g_dict.header().pairs, g_mapSize / 1024);
+    say("словарь отображён в память (%zu КБ), проверяю в фоне", g_mapSize / 1024);
     pthread_t t;
     if (pthread_create(&t, nullptr, worker, nullptr) == 0) pthread_detach(t);
 }

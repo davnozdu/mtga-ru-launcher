@@ -33,6 +33,7 @@ public:
 
     // Перевод строки UTF-16. Не потокобезопасен только из-за буфера нормализации — вызывать под замком.
     Result translate(const uint16_t* s, size_t n);
+    Result translate(const uint16_t* s, size_t n, uint64_t hash);
 
     // Строка перевода из пула (UTF-16)
     const uint16_t* str(uint32_t off, uint32_t* len) const {
@@ -57,6 +58,9 @@ private:
     struct Rx {
         std::regex re;
         std::string repl;
+        const char* required; // literal for built-in rules only
+        bool anchored;
+        std::string prefix;
     };
     std::vector<Rx> rx_;     // сначала регулярки пака, потом встроенные (таймеры событий)
     size_t rxBad_ = 0;

@@ -313,10 +313,9 @@ public class RuServer {
             if (journal.handle(s, method, route, q, body)) return;
 
             if ("GET".equals(method) && "/".equals(route)) {
-                // первый запуск: переводов нет — сами скачиваем мастер-словарь и включаем его
-                if (!autoMasterTried && store.list().isEmpty()) {
-                    autoMasterTried = true;
-                    startPull(null, false);
+                // Два независимых словаря доступны с первого запуска; выбор пользователя сохраняется.
+                if (!autoMasterTried && (!store.hasDefaultPack("dict-master.zip") || !store.hasDefaultPack("dict-claude.zip"))) {
+                    startDefaultPacks();
                 }
                 send(s, 200, "text/html; charset=utf-8",
                         page(null, query.contains("launched=1"), intOr(q.get("upd"), 0)).getBytes(StandardCharsets.UTF_8));
@@ -1268,6 +1267,28 @@ public class RuServer {
         return -1;
     }
     private volatile boolean autoMasterTried;
+
+    private synchronized void startDefaultPacks() {
+        if (autoMasterTried) return;
+        autoMasterTried = runJob("загрузка двух словарей", () -> {
+            StringBuilder result = new StringBuilder();
+            String[] names = {"dict-master.zip", "dict-claude.zip"};
+            String[] urls = {PackStore.DEFAULT_SYNC_URL, PackStore.CLAUDE_SYNC_URL};
+            for (int i = 0; i < names.length; i++) {
+                if (store.hasDefaultPack(names[i])) continue;
+                try {
+                    syncNotice = "скачиваю: " + names[i];
+                    PackStore.Info info = store.download(urls[i], false, false);
+                    if (store.active() == null) store.setActive(info.slug);
+                    cachedStatus = null;
+                    result.append(info.name).append(" — ").append(info.pairs).append(" пар\n");
+                } catch (Exception e) {
+                    result.append(names[i]).append(": ").append(e.getMessage()).append("\n");
+                }
+            }
+            syncNotice = result.toString();
+        });
+    }
 
     /** Скачивание перевода по ссылке (пусто — мастер-словарь) в фоне, с итогом в syncNotice. */
     private void startPull(final String url, final boolean merge) {

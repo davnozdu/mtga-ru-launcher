@@ -152,6 +152,12 @@
     return base + start;
   };
 
+  // При сохранении смещения между запусками не теряем начало JSON,
+  // если буфер записи на диск оборвался посреди многострочного события.
+  Scanner.prototype.safeOffset = function (readTo) {
+    return this.acc ? Math.min(readTo, this.acc.offset) : readTo;
+  };
+
   /* ------------------------------------------------------------------ модель матча */
 
   var ZT = {   // ZoneType_* → короткое имя

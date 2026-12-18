@@ -56,18 +56,22 @@ public class BubbleService extends Service {
 
     public static volatile boolean running = false;
 
-    public static void start(Context c) {
-        if (!Journal.bubbleOn(c) || !Journal.canOverlay(c)) return;
+    private static boolean starting;
+    public static synchronized void start(Context c) {
+        if (starting || running || !Journal.bubbleOn(c) || !Journal.canOverlay(c)) return;
+        starting = true;
         Intent i = new Intent(c, BubbleService.class);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) c.startForegroundService(i);
             else c.startService(i);
         } catch (Exception ignored) {
+            starting = false;
             // запуск из фона запрещён — кнопка появится при следующем открытии лаунчера
         }
     }
 
-    public static void stop(Context c) {
+    public static synchronized void stop(Context c) {
+        if (starting) return; // onStartCommand проверит флаг после startForeground
         try {
             c.stopService(new Intent(c, BubbleService.class));
         } catch (Exception ignored) {
@@ -82,7 +86,7 @@ public class BubbleService extends Service {
     private WebView web;
     private long panelClosedAt = 0;
     private FileObserver observer;
-    private boolean gameAware = false;
+    private volatile boolean gameAware = false;
 
     private static final float IDLE = 0.35f;      // в покое почти незаметна
     private static final float TOUCHED = 0.8f;    // под пальцем — видна
@@ -110,7 +114,12 @@ public class BubbleService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        foreground();
+        if (!foreground()) {
+            synchronized (BubbleService.class) { starting = false; }
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        synchronized (BubbleService.class) { starting = false; }
         if (!Journal.bubbleOn(this) || !Journal.canOverlay(this)) {
             stopSelf();
             return START_NOT_STICKY;
@@ -126,7 +135,7 @@ public class BubbleService extends Service {
         return START_STICKY;
     }
 
-    private void foreground() {
+    private boolean foreground() {
         Notification.Builder b;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
@@ -160,8 +169,9 @@ public class BubbleService extends Service {
                 startForeground(ID, b.build());
             }
         } catch (RuntimeException e) {
-            // Android может не дать перейти в foreground из фона — кнопка всё равно работает, пока жив процесс
+            return false;
         }
+        return true;
     }
 
     /* ------------------------------------------------------------------ кнопка */
@@ -182,6 +192,7 @@ public class BubbleService extends Service {
         bg.setStroke(dp(1), Color.argb(70, 255, 255, 255));
         bubble.setBackground(bg);
         bubble.setAlpha(IDLE);
+        bubble.setVisibility(View.GONE);
 
         bp = new WindowManager.LayoutParams(size, size, overlayType(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
@@ -189,7 +200,8 @@ public class BubbleService extends Service {
         bp.gravity = Gravity.TOP | Gravity.START;
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
         DisplayMetrics m = screen();
-        bp.x = p.getInt("x", m.widthPixels - size + size / 3);
+        boolean left = p.getBoolean("left", p.getInt("x", 1) < 0);
+        bp.x = left ? -size / 3 : m.widthPixels - size + size / 3;
         bp.y = p.getInt("y", m.heightPixels / 3);
         clamp();
 
@@ -263,7 +275,7 @@ public class BubbleService extends Service {
         int target = bp.x + size / 2 < m.widthPixels / 2 ? -size / 3 : m.widthPixels - size + size / 3;
         bp.x = target;
         update();
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("x", target).putInt("y", bp.y).apply();
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("left", target < 0).putInt("x", target).putInt("y", bp.y).apply();
     }
 
     @Override
@@ -275,9 +287,9 @@ public class BubbleService extends Service {
             @Override
             public void run() {
                 if (bubble == null) return;
+                bp.x = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("left", bp.x < 0) ? -bp.width / 3 : screen().widthPixels - bp.width + bp.width / 3;
                 clamp();
                 update();
-                snap();
                 if (panel != null) closePanel();
             }
         }, 300);
@@ -292,7 +304,9 @@ public class BubbleService extends Service {
     private boolean moduleTracksGame() {
         File f = new File(appDir(), "module-caps");
         try {
-            return f.exists() && new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).contains("journal");
+            if (!f.exists()) return false;
+            String caps = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+            return caps.contains("game-tracking") || caps.contains("journal");
         } catch (Exception e) {
             return false;
         }
@@ -303,8 +317,8 @@ public class BubbleService extends Service {
             @Override
             public void run() {
                 if (bubble == null) return;
-                // модуль старой версии игру не отмечает — тогда кнопка видна всегда, пока включена
-                boolean show = !gameAware || new File(appDir(), "game-running").exists();
+                // Кнопка показывается после получения метки от модуля.
+                boolean show = gameAware && new File(appDir(), "game-running").exists();
                 bubble.setVisibility(show ? View.VISIBLE : View.GONE);
                 if (!show && panel != null) closePanel();
             }
@@ -314,10 +328,9 @@ public class BubbleService extends Service {
     @SuppressWarnings("deprecation")
     private void watchGame() {
         gameAware = moduleTracksGame();
-        refreshVisibility();
         // события файлов, без опроса: модуль создаёт и удаляет game-running
         observer = new FileObserver(appDir().getAbsolutePath(),
-                FileObserver.CREATE | FileObserver.DELETE | FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO) {
+                FileObserver.CREATE | FileObserver.DELETE | FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO | FileObserver.MOVED_FROM) {
             @Override
             public void onEvent(int event, String path) {
                 if (path == null) return;
@@ -326,6 +339,8 @@ public class BubbleService extends Service {
             }
         };
         observer.startWatching();
+        gameAware = moduleTracksGame();
+        refreshVisibility();
     }
 
     /* ------------------------------------------------------------------ панель */
@@ -343,7 +358,16 @@ public class BubbleService extends Service {
         int w = Math.min(Math.round(m.widthPixels * 0.92f), dp(460));
         int h = Math.round(m.heightPixels * (m.widthPixels > m.heightPixels ? 0.86f : 0.72f));
 
-        panel = new FrameLayout(this);
+        panel = new FrameLayout(this) {
+            @Override
+            public boolean dispatchTouchEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                    closePanel();
+                    return true;
+                }
+                return super.dispatchTouchEvent(event);
+            }
+        };
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.rgb(16, 16, 16));
         bg.setCornerRadius(dp(14));
@@ -378,18 +402,6 @@ public class BubbleService extends Service {
         }, "MtgaRuPanel");
         panel.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
-        // нажатие мимо панели закрывает её (касание при этом уходит в игру)
-        panel.setOnTouchListener(new View.OnTouchListener() {
-            @Override
-            public boolean onTouch(View v, MotionEvent e) {
-                if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
-                    closePanel();
-                    return true;
-                }
-                return false;
-            }
-        });
-
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(w, h, overlayType(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -422,6 +434,7 @@ public class BubbleService extends Service {
         }
         if (web != null) {
             web.stopLoading();
+            panel.removeView(web);
             web.destroy();      // освобождаем память сразу, а не держим WebView скрытым
             web = null;
         }
@@ -431,6 +444,7 @@ public class BubbleService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        main.removeCallbacksAndMessages(null);
         if (observer != null) observer.stopWatching();
         closePanel();
         if (bubble != null) {
