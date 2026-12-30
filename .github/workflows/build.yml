@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'feature/**' ]
     tags: [ 'v*' ]
   workflow_dispatch:
 
@@ -104,16 +104,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
+          # описание релиза: docs/releases/<тег>.md, если есть
+          NOTES=(--generate-notes)
+          if [[ -f "docs/releases/$TAG.md" ]]; then NOTES=(--notes-file "docs/releases/$TAG.md"); fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/mtga-ru-launcher.apk dist/mtga_ru_module.zip dist/version.json --clobber
           elif [[ "$TAG" == *-* ]]; then
             # бета (тег с дефисом, например v1.34-beta1): prerelease, автообновление её не трогает
             gh release create "$TAG" dist/mtga-ru-launcher.apk dist/mtga_ru_module.zip dist/version.json \
               --title "MTGA RU $TAG (бета)" \
-              --generate-notes --prerelease --latest=false
+              "${NOTES[@]}" --prerelease --latest=false
           else
             # не prerelease: автообновление берёт releases/latest
             gh release create "$TAG" dist/mtga-ru-launcher.apk dist/mtga_ru_module.zip dist/version.json \
               --title "MTGA RU $TAG" \
-              --generate-notes --latest
+              "${NOTES[@]}" --latest
           fi

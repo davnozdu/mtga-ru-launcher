@@ -313,8 +313,8 @@ public class RuServer {
             if (journal.handle(s, method, route, q, body)) return;
 
             if ("GET".equals(method) && "/".equals(route)) {
-                // Два независимых словаря доступны с первого запуска; выбор пользователя сохраняется.
-                if (!autoMasterTried && (!store.hasDefaultPack("dict-master.zip") || !store.hasDefaultPack("dict-claude.zip"))) {
+                // Все словари проекта доступны с первого запуска; выбор пользователя сохраняется.
+                if (!autoMasterTried && !store.hasAllDefaultPacks()) {
                     startDefaultPacks();
                 }
                 send(s, 200, "text/html; charset=utf-8",
@@ -789,13 +789,14 @@ public class RuServer {
 
         /* --- перевод по ссылке и выгрузка --- */
         b.append("<h2>Словари проекта</h2><div class=card><div class=muted style='margin-bottom:8px'>Готовые словари из GitHub Releases. ")
-                .append("Скачанный словарь становится активным; оба остаются в списке переводов, между ними можно переключаться.</div>")
-                .append("<div class=row>")
-                .append("<form method=post action=/pull style='margin:0'><input type=hidden name=url value=\"").append(esc(PackStore.DEFAULT_SYNC_URL))
-                .append("\"><button>☁ Мастер-словарь (dict-master)</button></form>")
-                .append("<form method=post action=/pull style='margin:0'><input type=hidden name=url value=\"").append(esc(PackStore.CLAUDE_SYNC_URL))
-                .append("\"><button class=gray>☁ Словарь от Claude (dict-claude)</button></form>")
-                .append("</div></div>");
+                .append("При первом запуске скачиваются сами; кнопка обновляет словарь до свежей версии и делает его активным. ")
+                .append("Все остаются в списке переводов, между ними можно переключаться.</div>")
+                .append("<div class=row>");
+        for (String[] d : PackStore.DEFAULT_PACKS) {
+            b.append("<form method=post action=/pull style='margin:0'><input type=hidden name=url value=\"").append(esc(d[1]))
+                    .append("\"><button class=gray>☁ ").append(esc(d[2])).append("</button></form>");
+        }
+        b.append("</div></div>");
 
         b.append("<h2>Перевод по ссылке</h2><form method=post action=/pull><div class=card>");
         b.append("<div class=muted style='margin-bottom:6px'>По умолчанию — мастер-словарь проекта из GitHub Releases. ")
@@ -1270,20 +1271,18 @@ public class RuServer {
 
     private synchronized void startDefaultPacks() {
         if (autoMasterTried) return;
-        autoMasterTried = runJob("загрузка двух словарей", () -> {
+        autoMasterTried = runJob("загрузка словарей", () -> {
             StringBuilder result = new StringBuilder();
-            String[] names = {"dict-master.zip", "dict-claude.zip"};
-            String[] urls = {PackStore.DEFAULT_SYNC_URL, PackStore.CLAUDE_SYNC_URL};
-            for (int i = 0; i < names.length; i++) {
-                if (store.hasDefaultPack(names[i])) continue;
+            for (String[] d : PackStore.DEFAULT_PACKS) {
+                if (store.hasDefaultPack(d[0])) continue;
                 try {
-                    syncNotice = "скачиваю: " + names[i];
-                    PackStore.Info info = store.download(urls[i], false, false);
+                    syncNotice = "скачиваю: " + d[0];
+                    PackStore.Info info = store.download(d[1], false, false);
                     if (store.active() == null) store.setActive(info.slug);
                     cachedStatus = null;
                     result.append(info.name).append(" — ").append(info.pairs).append(" пар\n");
                 } catch (Exception e) {
-                    result.append(names[i]).append(": ").append(e.getMessage()).append("\n");
+                    result.append(d[0]).append(": ").append(e.getMessage()).append("\n");
                 }
             }
             syncNotice = result.toString();

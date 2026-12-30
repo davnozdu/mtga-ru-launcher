@@ -1,6 +1,7 @@
 #include "core.h"
 
 #include <cstring>
+#include <string_view>
 
 namespace mtgaru {
 
@@ -100,6 +101,221 @@ static const char* const kBuiltin[][3] = {
     {"^(\\d+)\\s+hours? left$", "Осталось часов: $1", "hour"},
     {"^(\\d+)\\s+minutes? left$", "Осталось минут: $1", "minute"},
 };
+
+/* ---------------- переводчик строк типов карт (0 аллокаций на промахе) */
+
+enum class Gender : uint8_t { Masc, Fem, Neut, Plural };
+
+static bool lookupNounType(std::string_view w, const char** ru, Gender* g) {
+    struct Item { const char* en; const char* ru; Gender g; };
+    static constexpr Item kNouns[] = {
+        {"Creature", "Существо", Gender::Neut},
+        {"Artifact", "Артефакт", Gender::Masc},
+        {"Enchantment", "Чары", Gender::Plural},
+        {"Instant", "Мгновенное заклинание", Gender::Neut},
+        {"Sorcery", "Волшебство", Gender::Neut},
+        {"Land", "Земля", Gender::Fem},
+        {"Planeswalker", "Planeswalker", Gender::Masc},
+        {"Battle", "Битва", Gender::Fem},
+        {"Token", "Фишка", Gender::Fem},
+        {"Emblem", "Эмблема", Gender::Fem},
+        {"Dungeon", "Подземелье", Gender::Neut},
+        {"Plane", "Мир", Gender::Masc},
+        {"Scheme", "Замысел", Gender::Masc},
+    };
+    for (const auto& it : kNouns) {
+        if (w == it.en) { *ru = it.ru; *g = it.g; return true; }
+    }
+    return false;
+}
+
+static const char* lookupSupertype(std::string_view w, Gender g) {
+    struct Sup { const char* en; const char* m; const char* f; const char* n; const char* p; };
+    static constexpr Sup kSups[] = {
+        {"Legendary", "Легендарный", "Легендарная", "Легендарное", "Легендарные"},
+        {"Basic",     "Базовый",     "Базовая",     "Базовое",     "Базовые"},
+        {"Snow",      "Снежный",     "Снежная",     "Снежное",     "Снежные"},
+        {"World",     "Мировой",     "Мировая",     "Мировое",     "Мировые"},
+        {"Ongoing",   "Постоянный",  "Постоянная",  "Постоянное",  "Постоянные"},
+        {"Kindred",   "Родовой",     "Родовая",     "Родовое",     "Родовые"},
+        {"Tribal",    "Родовой",     "Родовая",     "Родовое",     "Родовые"},
+    };
+    for (const auto& s : kSups) {
+        if (w == s.en) {
+            switch (g) {
+                case Gender::Masc:   return s.m;
+                case Gender::Fem:    return s.f;
+                case Gender::Neut:   return s.n;
+                case Gender::Plural: return s.p;
+            }
+        }
+    }
+    return nullptr;
+}
+
+static const char* lookupSubtype(std::string_view w) {
+    struct Pair { const char* en; const char* ru; };
+    static constexpr Pair kSubs[] = {
+        {"Plains","Равнина"},{"Island","Остров"},{"Swamp","Болото"},{"Mountain","Гора"},{"Forest","Лес"},
+        {"Desert","Пустыня"},{"Gate","Врата"},{"Cave","Пещера"},{"Lair","Логово"},{"Locus","Локус"},
+        {"Sphere","Сфера"},{"Town","Город"},{"Mine","Шахта"},{"Power-Plant","Электростанция"},{"Tower","Башня"},
+        {"Equipment","Снаряжение"},{"Aura","Аура"},{"Saga","Сага"},{"Class","Класс"},{"Case","Дело"},
+        {"Room","Комната"},{"Role","Роль"},{"Vehicle","Машина"},{"Spacecraft","Корабль"},{"Food","Еда"},
+        {"Treasure","Клад"},{"Clue","Улика"},{"Blood","Кровь"},{"Map","Карта"},{"Powerstone","Камень силы"},
+        {"Incubator","Инкубатор"},{"Junk","Хлам"},{"Shard","Осколок"},{"Shrine","Святилище"},{"Curse","Проклятие"},
+        {"Rune","Руна"},{"Background","Предыстория"},{"Adventure","Приключение"},{"Omen","Знамение"},{"Lesson","Урок"},
+        {"Arcane","Тайна"},{"Trap","Ловушка"},{"Siege","Осада"},{"Fortification","Укрепление"},{"Bobblehead","Болванчик"},
+        {"Human","Человек"},{"Warrior","Воин"},{"Soldier","Солдат"},{"Knight","Рыцарь"},{"Wizard","Чародей"},
+        {"Cleric","Священник"},{"Rogue","Бродяга"},{"Shaman","Шаман"},{"Druid","Друид"},{"Scout","Разведчик"},
+        {"Ranger","Следопыт"},{"Monk","Монах"},{"Artificer","Механик"},{"Advisor","Советник"},{"Noble","Дворянин"},
+        {"Citizen","Горожанин"},{"Hero","Герой"},{"Villain","Злодей"},{"Spy","Шпион"},{"Assassin","Убийца"},
+        {"Berserker","Берсерк"},{"Pirate","Пират"},{"Pilot","Пилот"},{"Ally","Союзник"},{"Rebel","Повстанец"},
+        {"Mercenary","Наёмник"},{"Ninja","Ниндзя"},{"Samurai","Самурай"},{"Warlock","Колдун"},{"Bard","Бард"},
+        {"Peasant","Крестьянин"},{"Detective","Детектив"},{"Archer","Лучник"},{"Barbarian","Варвар"},{"Nomad","Кочевник"},
+        {"Mystic","Мистик"},{"Spellshaper","Маг"},{"Scientist","Учёный"},{"Doctor","Доктор"},{"Performer","Артист"},
+        {"Clown","Клоун"},{"Mount","Скакун"},{"Outlaw","Преступник"},{"Survivor","Выживший"},{"Bardic","Бард"},
+        {"Rhino","Носорог"},{"Dragon","Дракон"},{"Angel","Ангел"},{"Demon","Демон"},{"Devil","Дьявол"},
+        {"Imp","Бес"},{"Elf","Эльф"},{"Goblin","Гоблин"},{"Zombie","Зомби"},{"Vampire","Вампир"},
+        {"Skeleton","Скелет"},{"Spirit","Дух"},{"Elemental","Элементаль"},{"Beast","Зверь"},{"Bird","Птица"},
+        {"Cat","Кошка"},{"Dog","Пёс"},{"Wolf","Волк"},{"Werewolf","Оборотень"},{"Bear","Медведь"},
+        {"Boar","Вепрь"},{"Snake","Змея"},{"Spider","Паук"},{"Insect","Насекомое"},{"Treefolk","Древень"},
+        {"Merfolk","Мерфолк"},{"Giant","Гигант"},{"Dwarf","Гном"},{"Gnome","Гном"},{"Halfling","Полурослик"},
+        {"Orc","Орк"},{"Troll","Тролль"},{"Ogre","Огр"},{"Minotaur","Минотавр"},{"Centaur","Кентавр"},
+        {"Sphinx","Сфинкс"},{"Hydra","Гидра"},{"Wurm","Вурм"},{"Dinosaur","Динозавр"},{"Sliver","Щепка"},
+        {"Eldrazi","Эльдрази"},{"Phyrexian","Фирексиец"},{"Construct","Конструкция"},{"Golem","Голем"},{"Thopter","Топтер"},
+        {"Servo","Сервотрон"},{"Myr","Миэр"},{"Drone","Дрон"},{"Shapeshifter","Перевёртыш"},{"Illusion","Иллюзия"},
+        {"Nightmare","Кошмар"},{"Horror","Ужас"},{"Ooze","Тина"},{"Fungus","Гриб"},{"Saproling","Сапролинг"},
+        {"Plant","Растение"},{"Wall","Стена"},{"Rat","Крыса"},{"Mouse","Мышь"},{"Rabbit","Кролик"},
+        {"Squirrel","Белка"},{"Frog","Лягушка"},{"Lizard","Ящерица"},{"Otter","Выдра"},{"Raccoon","Енот"},
+        {"Bat","Летучая мышь"},{"Fox","Лиса"},{"Badger","Барсук"},{"Possum","Опоссум"},{"Armadillo","Броненосец"},
+        {"Turtle","Черепаха"},{"Fish","Рыба"},{"Shark","Акула"},{"Whale","Кит"},{"Kraken","Кракен"},
+        {"Leviathan","Левиафан"},{"Octopus","Осьминог"},{"Serpent","Змей"},{"Crab","Краб"},{"Scorpion","Скорпион"},
+        {"Wraith","Призрак"},{"Shade","Тень"},{"Specter","Привидение"},{"Avatar","Аватара"},{"God","Бог"},
+        {"Demigod","Полубог"},{"Archon","Архонт"},{"Pegasus","Пегас"},{"Unicorn","Единорог"},{"Horse","Лошадь"},
+        {"Elephant","Слон"},{"Ox","Бык"},{"Goat","Коза"},{"Sheep","Овца"},{"Elk","Лось"},
+        {"Ape","Обезьяна"},{"Monkey","Обезьяна"},{"Jackal","Шакал"},{"Hyena","Гиена"},{"Coyote","Койот"},
+        {"Phoenix","Феникс"},{"Griffin","Грифон"},{"Hippogriff","Гиппогриф"},{"Drake","Дрейк"},{"Wyvern","Виверна"},
+        {"Gargoyle","Гаргулья"},{"Gorgon","Горгона"},{"Harpy","Гарпия"},{"Siren","Сирена"},{"Faerie","Фея"},
+        {"Dryad","Дриада"},{"Nymph","Нимфа"},{"Satyr","Сатир"},{"Kithkin","Кискин"},{"Kor","Кор"},
+        {"Vedalken","Ведалкен"},{"Aetherborn","Эфирид"},{"Loxodon","Локсодон"},{"Leonin","Леонин"},{"Viashino","Виашино"},
+        {"Kobold","Кобольд"},{"Gremlin","Гремлин"},{"Cyclops","Циклоп"},{"Djinn","Джинн"},{"Efreet","Ифрит"},
+        {"Manticore","Мантикора"},{"Chimera","Химера"},{"Basilisk","Василиск"},{"Cockatrice","Василиск"},{"Crocodile","Крокодил"},
+        {"Hippo","Бегемот"},{"Wolverine","Росомаха"},{"Weasel","Ласка"},{"Hamster","Хомяк"},{"Mole","Крот"},
+        {"Skunk","Скунс"},{"Snail","Улитка"},{"Slug","Слизень"},{"Leech","Пиявка"},{"Worm","Червь"},
+        {"Pest","Вредитель"},{"Germ","Микроб"},{"Scarecrow","Пугало"},{"Toy","Игрушка"},{"Mutant","Мутант"},
+        {"Robot","Робот"},{"Alien","Пришелец"},{"Cyborg","Киборг"},{"Dalek","Далек"},{"Time","Времени"},
+        {"Lord","Повелитель"},{"Reflection","Отражение"},{"Incarnation","Воплощение"},{"Praetor","Претор"},{"Elder","Старейшина"},
+        {"Bison","Бизон"},{"Bender","Маг стихии"},
+    };
+    if (w.empty()) return nullptr;
+    char c0 = w[0];
+    for (const auto& p : kSubs) {
+        if (p.en[0] == c0 && w == p.en) return p.ru;
+    }
+    return nullptr;
+}
+
+static std::string_view trimAscii(std::string_view s) {
+    while (!s.empty() && static_cast<unsigned char>(s.front()) <= ' ') s.remove_prefix(1);
+    while (!s.empty() && static_cast<unsigned char>(s.back()) <= ' ') s.remove_suffix(1);
+    return s;
+}
+
+static bool translateTypeline(const std::string& s, std::string* out) {
+    if (s.empty() || s.size() > 260) return false;
+    std::string_view colorTag;
+    if (s.size() >= 5 && s[0] == '<' && s[1] == '#') {
+        size_t end = s.find('>');
+        if (end != std::string::npos && end >= 4 && end <= 12) colorTag = std::string_view(s.data(), end + 1);
+    }
+
+    char plainBuf[264];
+    size_t plen = 0;
+    bool inTag = false;
+    for (char ch : s) {
+        if (ch == '<') inTag = true;
+        else if (ch == '>' && inTag) inTag = false;
+        else if (!inTag) plainBuf[plen++] = ch;
+    }
+    std::string_view trimmed = trimAscii(std::string_view(plainBuf, plen));
+    if (trimmed.empty()) return false;
+
+    std::string_view left = trimmed, right;
+    bool hasRight = false;
+    size_t sep = trimmed.find(" \xE2\x80\x94 "); // " — "
+    if (sep != std::string_view::npos) {
+        left = trimAscii(trimmed.substr(0, sep));
+        right = trimAscii(trimmed.substr(sep + 5));
+        hasRight = true;
+    } else if ((sep = trimmed.find(" - ")) != std::string_view::npos) {
+        left = trimAscii(trimmed.substr(0, sep));
+        right = trimAscii(trimmed.substr(sep + 3));
+        hasRight = true;
+    }
+
+    std::string_view lwords[5];
+    size_t lwCount = 0;
+    size_t p = 0;
+    while (p < left.size()) {
+        while (p < left.size() && static_cast<unsigned char>(left[p]) <= ' ') p++;
+        if (p >= left.size()) break;
+        size_t e = p;
+        while (e < left.size() && static_cast<unsigned char>(left[e]) > ' ') e++;
+        if (lwCount >= 5) return false;
+        lwords[lwCount++] = left.substr(p, e - p);
+        p = e;
+    }
+    if (lwCount == 0) return false;
+
+    // Сначала быстро проверяем, что все слова слева — настоящие типы/супертипы MTG (0 аллокаций при отказе!)
+    Gender headGender = Gender::Neut;
+    for (size_t i = lwCount; i-- > 0;) {
+        const char* dummy = nullptr;
+        Gender g = Gender::Neut;
+        if (lookupNounType(lwords[i], &dummy, &g)) { headGender = g; break; }
+    }
+    const char* lru[5];
+    for (size_t i = 0; i < lwCount; i++) {
+        const char* noun = nullptr;
+        Gender g = Gender::Neut;
+        if (lookupNounType(lwords[i], &noun, &g)) {
+            lru[i] = noun;
+        } else if (const char* sup = lookupSupertype(lwords[i], headGender)) {
+            lru[i] = sup;
+        } else {
+            return false;
+        }
+    }
+
+    std::string res;
+    res.reserve(s.size() + 32);
+    if (!colorTag.empty()) res.append(colorTag.data(), colorTag.size());
+    for (size_t i = 0; i < lwCount; i++) {
+        if (i > 0) res.push_back(' ');
+        res.append(lru[i]);
+    }
+    if (hasRight && !right.empty()) {
+        res.append(" \xE2\x80\x94 ");
+        size_t rp = 0;
+        bool first = true;
+        while (rp < right.size()) {
+            while (rp < right.size() && static_cast<unsigned char>(right[rp]) <= ' ') rp++;
+            if (rp >= right.size()) break;
+            size_t re = rp;
+            while (re < right.size() && static_cast<unsigned char>(right[re]) > ' ') re++;
+            std::string_view rw = right.substr(rp, re - rp);
+            if (!first) res.push_back(' ');
+            first = false;
+            if (const char* sru = lookupSubtype(rw)) res.append(sru);
+            else res.append(rw.data(), rw.size());
+            rp = re;
+        }
+    }
+    if (!colorTag.empty()) res.append("</color>");
+    if (res == s) return false;
+    *out = std::move(res);
+    return true;
+}
 
 // A leading ^ only constrains every alternative if there is no top-level |.
 // Prefixes must be mandatory literal characters, never optional atoms.
@@ -237,8 +453,12 @@ Result Dict::translate(const uint16_t* s, size_t n, uint64_t hash) {
         r.val = v;
         return r;
     }
-    if (rx_.empty()) return r;
     std::string u8 = utf16to8(s, n);
+    if (translateTypeline(u8, &r.dyn)) {
+        r.kind = Kind::Dynamic;
+        return r;
+    }
+    if (rx_.empty()) return r;
     std::string folded;
     bool foldedReady = false;
     for (const auto& x : rx_) {

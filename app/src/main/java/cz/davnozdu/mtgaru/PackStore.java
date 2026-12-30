@@ -433,9 +433,15 @@ public class PackStore {
     /** Мастер-словарь проекта: GitHub Releases, тег dict-master (prerelease, автообновление его не трогает). */
     public static final String DEFAULT_SYNC_URL =
             "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-master.zip";
-    /** Второй словарь проекта: перевод, сделанный Claude (тег dict-claude). */
-    public static final String CLAUDE_SYNC_URL =
-            "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-claude/dict-claude.zip";
+    private static final String DICT_BASE =
+            "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/";
+    /** Словари проекта {файл, ссылка, название}: ставятся отдельными переводами, первый — активный по умолчанию. */
+    public static final String[][] DEFAULT_PACKS = {
+            {"dict-master.zip", DEFAULT_SYNC_URL, "Мастер-словарь"},
+            {"dict-claude.zip", DICT_BASE + "dict-claude.zip", "Словарь от Claude"},
+            {"dict-gpt.zip", DICT_BASE + "dict-gpt.zip", "Словарь от ChatGPT"},
+            {"dict-gemini.zip", DICT_BASE + "dict-gemini.zip", "Словарь от Gemini"},
+    };
     private static final int MAX_DOWNLOAD = 256 * 1024 * 1024;
 
     public String syncUrl() {
@@ -449,6 +455,11 @@ public class PackStore {
      */
     public Info download(String url, boolean mergeWithActive) throws IOException {
         return download(url, mergeWithActive, true);
+    }
+
+    public boolean hasAllDefaultPacks() {
+        for (String[] d : DEFAULT_PACKS) if (!hasDefaultPack(d[0])) return false;
+        return true;
     }
 
     public boolean hasDefaultPack(String name) {

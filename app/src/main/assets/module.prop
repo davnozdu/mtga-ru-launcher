@@ -1,6 +1,6 @@
 id=mtga_ru
 name=MTGA RU autopatch
-version=2.2
-versionCode=22
+version=2.3
+versionCode=23
 author=davnozdu
 description=Перевод MTG Arena на русский: нативный агент (Zygisk) подключает словарь в память игры при её старте, без Frida; без Zygisk — через Frida. Файлы игры не изменяются. Также ставит обновления лаунчера.

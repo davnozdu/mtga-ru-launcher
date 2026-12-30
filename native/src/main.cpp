@@ -327,6 +327,15 @@ constexpr uint32_t kStrCap = 16384;
 StrSlot* g_strs = nullptr;
 uint32_t g_strCount = 0;
 
+struct DynSlot {
+    uint64_t h;
+    uint32_t len;
+    GcHandle handle;
+    Il2CppString* obj;
+};
+constexpr uint32_t kDynCap = 2048;
+DynSlot* g_dyns = nullptr;
+
 Il2CppString* dictString(uint32_t off) {
     uint32_t mask = kStrCap - 1;
     uint32_t i = (off >> 2) * 2654435761u & mask;
@@ -361,6 +370,10 @@ Il2CppString* translateStr(const Il2CppString* src) {
     if (m.h == h && m.len == static_cast<uint32_t>(n)) {
         if (m.res == -1) return nullptr;
         if (m.res >= 0) return dictString(static_cast<uint32_t>(m.res));
+        if (m.res == -2 && g_dyns) {
+            DynSlot& d = g_dyns[h & (kDynCap - 1)];
+            if (d.h == h && d.len == static_cast<uint32_t>(n) && d.obj) return d.obj;
+        }
     }
     Result r = g_dict.translate(s, n, h);
     m.h = h;
@@ -371,7 +384,13 @@ Il2CppString* translateStr(const Il2CppString* src) {
     }
     if (r.kind == Kind::Dynamic) {
         m.res = -2;
-        return A.strNew(r.dyn.c_str());
+        Il2CppString* obj = A.strNew(r.dyn.c_str());
+        if (obj && g_dyns) {
+            DynSlot& d = g_dyns[h & (kDynCap - 1)];
+            if (d.handle) A.rootFree(d.handle);
+            d = {h, static_cast<uint32_t>(n), A.rootNew(obj, false), obj};
+        }
+        return obj;
     }
     m.res = -1;
     return nullptr;
@@ -743,6 +762,7 @@ void attach(void* mi, const char* label) {
 }
 
 void hookText(const char* name, uint32_t argc) {
+    constexpr int kTypeBoolean = 0x02;
     constexpr int kTypeString = 0x0e;
     if (A.methods && A.methodName && A.paramCount && A.param && A.typeEnum) {
         void* iter = nullptr;
@@ -752,6 +772,11 @@ void hookText(const char* name, uint32_t argc) {
             if (!mn || strcmp(mn, name) || A.paramCount(mi) != argc) continue;
             void* p0 = A.param(mi, 0);
             if (!p0 || A.typeEnum(p0) != kTypeString) continue;
+            if (argc == 2) {
+                // Пропускаем SetText(string, float) — float-аргумент передаётся в регистре s0 (ARM64) и портится в хуке
+                void* p1 = A.param(mi, 1);
+                if (!p1 || A.typeEnum(p1) != kTypeBoolean) continue;
+            }
             char label[48];
             snprintf(label, sizeof(label), "%s/%u", name, argc);
             attach(mi, label);
@@ -879,9 +904,11 @@ void* worker(void*) {
 
     g_memo = static_cast<Memo*>(calloc(kMemoSize, sizeof(Memo)));
     g_strs = static_cast<StrSlot*>(malloc(kStrCap * sizeof(StrSlot)));
-    if (!g_memo || !g_strs) return nullptr;
+    g_dyns = static_cast<DynSlot*>(calloc(kDynCap, sizeof(DynSlot)));
+    if (!g_memo || !g_strs || !g_dyns) return nullptr;
     for (uint32_t i = 0; i < kStrCap; i++) g_strs[i].off = kEmpty;
     for (uint32_t i = 0; i < kMemoSize; i++) g_memo[i].len = 0xFFFFFFFF;
+    for (uint32_t i = 0; i < kDynCap; i++) g_dyns[i].len = 0xFFFFFFFF;
 
     g_fit = g_flags & kFlagFit;
     g_fontFix = g_flags & kFlagFontFix;
